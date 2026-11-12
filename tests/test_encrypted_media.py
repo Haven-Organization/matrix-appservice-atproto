@@ -47,6 +47,7 @@ class FakeSynapse:
         self.media: dict[str, bytes] = {}
         self._ids = itertools.count(1)
         self.uploads = 0
+        self.members = {OWNER, US}
 
     def store(self, room_id: str, event_type: str, content: dict, sender: str) -> dict:
         event = {"event_id": f"$e{next(self._ids)}", "type": event_type, "room_id": room_id,
@@ -67,6 +68,9 @@ class FakeSynapse:
         return [e for e in reversed(list(self.events.values()))
                 if ((e["content"].get("m.relates_to") or {}).get("rel_type") == rel_type
                     and e["content"]["m.relates_to"].get("event_id") == event_id)]
+
+    async def get_joined_members(self, room_id, *, as_user_id):
+        return list(self.members)
 
     async def get_profile(self, user_id):
         return {"displayname": "Alice"}
@@ -245,6 +249,43 @@ def test_a_later_bridge_asks_when_nobody_before_it_did(bridge) -> None:
         PROMPT_FIELD: {"prompt_for": post["event_id"]},
     }, "@mallory:example.org")
     _run(_held(bridge, post))
+    assert len(_prompts(bridge)) == 1
+
+
+def test_a_later_bridge_never_asks_while_an_earlier_one_is_in_the_room(bridge) -> None:
+    _listing(bridge, AP, US, NOSTR)
+    bridge.synapse.members.add(AP)
+    post = _post(bridge)
+    _run(_held(bridge, post))  # its wait is over and AP still hasn't asked
+    assert bridge.synapse.sent() == []
+    # AP asks late, the owner confirms there, and AP's copy arrives: posted here, then "Sent".
+    question = bridge.synapse.store(ROOM, "m.room.message", {
+        "msgtype": "m.text", "body": "⚠️ this message is encrypted",
+        "m.relates_to": {"rel_type": "m.thread", "event_id": post["event_id"]},
+        PROMPT_FIELD: {"prompt_for": post["event_id"]},
+    }, AP)
+    _run(_event(bridge, _confirm_reply(bridge, question)))
+    _run(_event(bridge, _announce(bridge, post, PLAIN)))
+    assert [e["event_id"] for e in bridge.handled] == [post["event_id"]]
+    assert [e["content"]["body"] for e in bridge.synapse.sent()] == ["✅ Sent."]
+
+
+def test_a_later_bridge_stays_quiet_if_it_cant_see_the_room(bridge) -> None:
+    from bridge.synapse_client import SynapseError
+
+    _listing(bridge, AP, US, NOSTR)
+
+    async def fail(room_id, *, as_user_id):
+        raise SynapseError(500, None, "nope")
+    bridge.synapse.get_joined_members = fail
+    _run(_held(bridge, _post(bridge)))
+    assert _prompts(bridge) == []
+
+
+def test_only_bridges_before_this_one_count(bridge) -> None:
+    _listing(bridge, AP, US, NOSTR)
+    bridge.synapse.members.add(NOSTR)  # after this one in the list
+    _run(_held(bridge, _post(bridge)))
     assert len(_prompts(bridge)) == 1
 
 

@@ -13,8 +13,11 @@ listed in ``encrypted_media.bridges`` take turns, in that order:
 
 - The first one that wants to publish the post asks (a thread reply to it,
   carrying ``PROMPT_FIELD``). Each later one waits ``wait_seconds`` per
-  place in the list, then looks at the post's relations: a prompt or an
-  announcement from a bridge before it means it has nothing to ask.
+  place in the list, then looks at the post's relations: an announcement
+  from a bridge before it is used at once. Otherwise, if a bridge before it
+  is in the room, it says nothing and listens for that bridge's
+  announcement, however long its prompt takes. Only when none is in the
+  room does it ask itself.
 - The sender confirms by replying "confirm" to the prompt, or reacting to
   it with 👍 (any skin tone). Only the bridge that asked acts on it:
   it decrypts the file, uploads it once, and announces the copy with a
@@ -234,11 +237,26 @@ async def _wait_or_ask(app: FastAPI, event: dict) -> None:
                 return
             if any(_is_prompt(e, post_id) for e in related):
                 return  # a bridge before this one asked: its announcement will come
+            if await _earlier_bridge_in_room(app, room_id, rank):
+                return  # it asks, however late: its announcement will come
         await _ask(app, event)
     except Exception:
         logger.exception("Waiting on a decrypted copy of %s failed", post_id)
     finally:
         _held.discard(post_id)
+
+
+async def _earlier_bridge_in_room(app: FastAPI, room_id: str, rank: int) -> bool:
+    """Whether a bridge before this one in the list is in the room. Then
+    asking is its job, and this one only listens for the copy: a slow
+    bridge must not end up with two prompts under one post. If the members
+    can't be read, this one stays quiet too."""
+    try:
+        members = set(await app.state.synapse.get_joined_members(room_id, as_user_id=bot_mxid(app.state.config)))
+    except SynapseError:
+        logger.info("Could not read the members of %s", room_id, exc_info=True)
+        return True
+    return any(b in members for b in _bridges(app)[:rank])
 
 
 async def _ask(app: FastAPI, event: dict) -> None:
