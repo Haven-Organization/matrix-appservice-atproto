@@ -1,0 +1,473 @@
+"""The widget's JSON API (bridge.widget, bridge.widget_browse) against a
+stand-in homeserver and AppView: no network.
+
+Run with: python -m pytest tests
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import bridge.widget as widget
+import bridge.widget_browse as browse
+from bridge.atproto.handles import HandlePolicy
+from bridge.atproto.identity import Fetched
+from bridge.bridge_settings import KEY_PREFIX
+from bridge.config import load_config
+from bridge.post_lookup import PostRef
+from bridge.repository import Account, MirroredPost, RemoteAccount
+from bridge.sqlite_repository import SqliteBridgeRepository
+from tests.test_bridge_settings import BASE_YAML
+
+USER = "@alice:example.org"
+ADMIN = "@admin:example.org"
+STRANGER = "@bob:example.org"
+WIDGET_ROOM = "!widget:example.org"
+PROFILE_ROOM = "!profile:example.org"
+OWN_DID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+REMOTE_DID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+REMOTE_ROOM = "!remote:example.org"
+FEED_URI = "at://did:plc:cccccccccccccccccccccccc/app.bsky.feed.generator/cats"
+POST_URI = f"at://{REMOTE_DID}/app.bsky.feed.post/3kpost"
+REPLY_URI = f"at://{REMOTE_DID}/app.bsky.feed.post/3kreply"
+
+
+class FakeSynapse:
+    def __init__(self) -> None:
+        self.state: dict[tuple[str, str, str], dict] = {}
+        self.members: dict[str, set[str]] = {WIDGET_ROOM: {USER, ADMIN, STRANGER}, PROFILE_ROOM: {USER}}
+        self.invites: list[tuple[str, str]] = []
+        self.state_writes: list[tuple[str, str, dict]] = []
+        self.account_data: dict[tuple[str, str], dict] = {}
+        self.created = 0
+
+    async def get_room_state(self, room_id, event_type, state_key="", *, as_user_id):
+        if event_type == "m.room.member":
+            return {"membership": "join"} if state_key in self.members.get(room_id, set()) else None
+        return self.state.get((room_id, event_type, state_key))
+
+    async def get_joined_members(self, room_id, *, as_user_id):
+        return sorted(self.members.get(room_id, set()))
+
+    async def invite_user(self, room_id, user_id, *, as_user_id, is_direct=False):
+        self.invites.append((room_id, user_id))
+
+    async def send_state_event(self, room_id, event_type, content, *, as_user_id, state_key=""):
+        self.state[(room_id, event_type, state_key)] = content
+        self.state_writes.append((room_id, event_type, content))
+        return "$state"
+
+    async def upload_media(self, data, content_type, filename, *, as_user_id):
+        return "mxc://example.org/uploaded"
+
+    async def get_account_data(self, user_id, event_type):
+        return self.account_data.get((user_id, event_type))
+
+    async def set_account_data(self, user_id, event_type, content):
+        self.account_data[(user_id, event_type)] = content
+
+    async def create_room(self, **kwargs):
+        self.created += 1
+        return "!backstage:example.org"
+
+    async def is_server_admin(self, user_id):
+        return False
+
+    async def get_profile(self, user_id):
+        return {}
+
+
+def _author(did, handle, name):
+    return {"did": did, "handle": handle, "displayName": name, "avatar": f"https://cdn.example.org/{handle}.jpg"}
+
+
+def _post_view(uri, text, *, reply_to=None):
+    record = {"$type": "app.bsky.feed.post", "text": text, "createdAt": "2026-11-27T10:00:00Z"}
+    if reply_to:
+        record["reply"] = {"parent": {"uri": reply_to, "cid": "x"}, "root": {"uri": reply_to, "cid": "x"}}
+    return {
+        "uri": uri, "cid": "bafycid", "author": _author(REMOTE_DID, "carol.example.org", "Carol"), "record": record,
+        "embed": {"$type": "app.bsky.embed.images#view", "images": [{"thumb": "https://cdn.example.org/t.jpg", "fullsize": "https://cdn.example.org/f.jpg", "alt": "a cat"}]},
+        "replyCount": 2, "repostCount": 3, "quoteCount": 1, "likeCount": 9,
+    }
+
+
+PUBLIC = {
+    "app.bsky.feed.getFeed": lambda p: {"feed": [{"post": _post_view(POST_URI, "hello <b>world</b>"), "reason": {"$type": "app.bsky.feed.defs#reasonRepost", "by": _author("did:plc:dddddddddddddddddddddddd", "dave.example.org", "Dave")}}], "cursor": "next"} if p.get("feed") != FEED_URI else None,
+    "app.bsky.feed.getSuggestedFeeds": lambda p: {"feeds": [{"uri": FEED_URI, "displayName": "Cats", "creator": _author("did:plc:cccccccccccccccccccccccc", "cats.example.org", "Cats")}]},
+    "app.bsky.unspecced.getPopularFeedGenerators": lambda p: {"feeds": []},
+    "app.bsky.feed.getFeedGenerator": lambda p: {"view": {"uri": p["feed"], "displayName": "Cats", "avatar": "https://cdn.example.org/cats.jpg", "creator": _author("did:plc:cccccccccccccccccccccccc", "cats.example.org", "Cats")}, "isOnline": True} if p["feed"] == FEED_URI else None,
+    "app.bsky.actor.searchActors": lambda p: {"actors": [_author(REMOTE_DID, "carol.example.org", "Carol")]},
+    "app.bsky.feed.getPostThread": lambda p: {"thread": {
+        "$type": "app.bsky.feed.defs#threadViewPost", "post": _post_view(REPLY_URI, "a reply", reply_to=POST_URI),
+        "parent": {"$type": "app.bsky.feed.defs#threadViewPost", "post": _post_view(POST_URI, "root")},
+        "replies": [{"$type": "app.bsky.feed.defs#threadViewPost", "post": _post_view(f"at://{REMOTE_DID}/app.bsky.feed.post/3kchild", "child"), "replies": []},
+                    {"$type": "app.bsky.feed.defs#notFoundPost"}],
+    }} if p["uri"] in (REPLY_URI, POST_URI) else None,
+    "app.bsky.actor.getProfile": lambda p: {**_author(REMOTE_DID, "carol.example.org", "Carol"), "description": "see https://example.org\nbye", "followersCount": 5, "followsCount": 6, "postsCount": 7} if p["actor"] in (REMOTE_DID, "carol.example.org") else None,
+    "app.bsky.feed.getAuthorFeed": lambda p: {"feed": [{"post": _post_view(POST_URI, "mine")}]},
+}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    config = load_config(_write(tmp_path, BASE_YAML.replace("  admin_token: operator-secret", f"  admins: ['{ADMIN}']")))
+    repository = SqliteBridgeRepository(":memory:")
+    synapse = FakeSynapse()
+    calls = SimpleNamespace(public=[], authed=[], synced=[], imported=[])
+
+    async def fake_fetch_public(http_client, url, *, params=None, max_bytes=0):
+        method = url.rsplit("/", 1)[-1]
+        calls.public.append((method, dict(params or {})))
+        answer = PUBLIC.get(method, lambda p: None)(params or {})
+        return None if answer is None else Fetched(json.dumps(answer).encode(), "application/json")
+
+    async def fake_authed_get(request, account, method, params):
+        calls.authed.append((account.did, method, dict(params)))
+        if method == "app.bsky.feed.searchPosts":
+            return {"posts": [_post_view(POST_URI, "found")], "cursor": None}
+        return {"feed": [{"post": _post_view(POST_URI, "followed")}], "cursor": None}
+
+    async def fake_resolve_handle(http_client, handle):
+        return {"cats.example.org": "did:plc:cccccccccccccccccccccccc", "carol.example.org": REMOTE_DID}.get(handle)
+
+    async def fake_sync(app, account):
+        calls.synced.append(account.did)
+
+    async def fake_import_post(app, uri, **kwargs):
+        calls.imported.append(uri)
+        return PostRef(uri, "cid", REMOTE_ROOM, "$imported", "@at_x:example.org", uri, "cid")
+
+    async def fake_noop(*args, **kwargs):
+        return None
+
+    async def no_block(request, account, did):
+        return None
+
+    monkeypatch.setattr(browse, "fetch_public", fake_fetch_public)
+    monkeypatch.setattr(browse, "authed_get", fake_authed_get)
+    monkeypatch.setattr(browse, "resolve_handle", fake_resolve_handle)
+    monkeypatch.setattr(browse, "_block_rkey", no_block)
+    monkeypatch.setattr(widget, "sync_profile_record", fake_sync)
+    monkeypatch.setattr(widget, "import_post", fake_import_post)
+    monkeypatch.setattr(widget, "invite_to_room", fake_noop)
+    monkeypatch.setattr(widget, "add_room_to_space", fake_noop)
+    browse._suggested_cache.update(at=0.0, feeds=[])
+
+    app = FastAPI()
+    app.include_router(widget.router)
+    app.include_router(browse.router)
+    policy = HandlePolicy("example.org", reserved=[], allowed=[], infrastructure=set())
+    app.state.base_config = config
+    app.state.config = config
+    app.state.repository = repository
+    app.state.synapse = synapse
+    app.state.handle_policy = policy
+    app.state.handle_prober = None
+    app.state.http_client = None
+    app.state.background_tasks = set()
+    app.state.pds = SimpleNamespace(handle_of=lambda account: policy.handle_for_label(account.label),
+                                    update_settings=lambda **kwargs: None)
+    client = TestClient(app)
+    return SimpleNamespace(app=app, client=client, synapse=synapse, repository=repository, calls=calls, config=config)
+
+
+def _write(tmp_path, text):
+    path = tmp_path / "config.yaml"
+    path.write_text(text)
+    return path
+
+
+def auth(user=USER):
+    return {"Authorization": f"Bearer {widget._new_session(user)}"}
+
+
+def add_account(env, *, profile_room=True):
+    account = Account(
+        did=OWN_DID, matrix_user_id=USER, label="alice", signing_key_hex="00" * 32, genesis_operation="{}",
+        plc_registered=True, active=True, rev="", commit_cid="", commit_block=b"", data_cid="", created_at="2026-11-27",
+    )
+    async def seed():
+        await env.repository.create_account(account)
+        if profile_room:
+            await env.repository.set_profile_room(OWN_DID, PROFILE_ROOM)
+
+    _run(env, seed())
+    return account
+
+
+def _run(env, coroutine):
+    return asyncio.run(coroutine)
+
+
+# -- the page ------------------------------------------------------------------------------
+
+
+def test_page_is_served_uncached(env):
+    response = env.client.get("/widget")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store, must-revalidate"
+    for marker in ('id="shell"', 'id="sidebar"', "Receive Invite", "Receive an invite to the backstage space?", "#1083fe",
+                   "bluesky-bridge-browse-feeds", "bluesky-bridge-browse-feed\""):
+        assert marker in response.text
+
+
+def test_api_needs_a_session(env):
+    assert env.client.get("/widget/api/browse/feeds").status_code == 401
+    assert env.client.get("/widget/api/admin/settings").status_code == 401
+
+
+# -- Home --------------------------------------------------------------------------------------
+
+
+def test_feeds_lists_builtins_and_suggested(env):
+    data = env.client.get("/widget/api/browse/feeds", headers=auth()).json()
+    assert [(f["id"], f["available"]) for f in data["builtin"]] == [("following", False), ("discover", True)]
+    assert data["suggested"][0]["uri"] == FEED_URI and data["suggested"][0]["creator_handle"] == "cats.example.org"
+
+
+@pytest.mark.parametrize("reference", [
+    "https://bsky.app/profile/cats.example.org/feed/cats",
+    "https://bsky.app/profile/did:plc:cccccccccccccccccccccccc/feed/cats?ref=x",
+    FEED_URI,
+])
+def test_feed_info_resolves_links(env, reference):
+    response = env.client.get("/widget/api/browse/feed_info", params={"feed": reference}, headers=auth())
+    assert response.status_code == 200
+    data = response.json()
+    assert data["uri"] == FEED_URI and data["display_name"] == "Cats" and data["avatar_url"]
+
+
+def test_feed_info_rejects_other_links(env):
+    for reference, status in (
+        ("https://bsky.app/profile/cats.example.org/post/abc", 400),
+        ("https://example.org/feed/cats", 400),
+        ("https://bsky.app/profile/nobody.example.org/feed/cats", 400),  # handle doesn't resolve
+        ("at://did:plc:cccccccccccccccccccccccc/app.bsky.feed.generator/dogs", 404),
+    ):
+        assert env.client.get("/widget/api/browse/feed_info", params={"feed": reference}, headers=auth()).status_code == status
+
+
+def test_discover_timeline_marks_imported_posts(env):
+    async def seed():
+        await env.repository.add_mirrored_post(MirroredPost(POST_URI, REMOTE_ROOM, ["$event"], "bafycid"))
+
+    _run(env, seed())
+    data = env.client.get("/widget/api/browse/timeline", params={"feed": "discover"}, headers=auth()).json()
+    assert data["cursor"] == "next"
+    post = data["posts"][0]
+    assert post["content_html"] == "hello &lt;b&gt;world&lt;/b&gt;"
+    assert post["reposted_by"]["handle"] == "dave.example.org"
+    assert post["already_imported"] and post["matrix_room_id"] == REMOTE_ROOM and post["matrix_event_id"] == "$event"
+    assert post["counts"] == {"replies": 2, "reposts": 4, "likes": 9}
+    assert post["media"][0]["full_url"] == "https://cdn.example.org/f.jpg"
+    assert post["url"] == f"https://bsky.app/profile/{REMOTE_DID}/post/3kpost"
+    assert env.calls.public[-1][1]["feed"] == browse.DISCOVER_FEED
+
+
+def test_following_needs_an_identity_then_signs(env):
+    data = env.client.get("/widget/api/browse/timeline", params={"feed": "following"}, headers=auth()).json()
+    assert data["needs_profile"] is True and data["posts"] == []
+    add_account(env)
+    data = env.client.get("/widget/api/browse/timeline", params={"feed": "following"}, headers=auth()).json()
+    assert data["posts"][0]["content_html"] == "followed"
+    assert env.calls.authed[-1][:2] == (OWN_DID, "app.bsky.feed.getTimeline")
+
+
+def test_custom_feed_falls_back_to_signed_request(env):
+    # The public AppView refuses this feed; without an identity that is an error.
+    assert env.client.get("/widget/api/browse/timeline", params={"feed": FEED_URI}, headers=auth()).status_code == 502
+    add_account(env)
+    response = env.client.get("/widget/api/browse/timeline", params={"feed": FEED_URI}, headers=auth())
+    assert response.status_code == 200
+    assert env.calls.authed[-1][1] == "app.bsky.feed.getFeed" and env.calls.authed[-1][2]["feed"] == FEED_URI
+    assert env.client.get("/widget/api/browse/timeline", params={"feed": "nonsense"}, headers=auth()).status_code == 400
+
+
+def test_search_accounts_and_posts(env):
+    data = env.client.get("/widget/api/browse/search", params={"q": "carol"}, headers=auth()).json()
+    assert data["accounts"][0]["handle"] == "carol.example.org"
+    assert data["posts"] == [] and data["posts_need_profile"] is True
+    add_account(env)
+    data = env.client.get("/widget/api/browse/search", params={"q": "carol"}, headers=auth()).json()
+    assert data["posts"][0]["content_html"] == "found" and data["posts_need_profile"] is False
+
+
+def test_thread(env):
+    response = env.client.get(
+        "/widget/api/browse/thread", params={"uri": "https://bsky.app/profile/carol.example.org/post/3kreply"}, headers=auth()
+    )
+    data = response.json()
+    assert data["post"]["uri"] == REPLY_URI and data["post"]["in_reply_to"] == POST_URI
+    assert [p["uri"] for p in data["ancestors"]] == [POST_URI]
+    assert len(data["replies"]) == 1 and data["replies"][0]["op_reply"] is None
+    assert env.client.get("/widget/api/browse/thread", params={"uri": "nope"}, headers=auth()).status_code == 400
+
+
+def test_profile_and_posts(env):
+    add_account(env)
+
+    async def seed():
+        await env.repository.save_remote_account(RemoteAccount(REMOTE_DID, "carol.example.org", "https://pds.example.net", "@at_b:example.org", REMOTE_ROOM))
+        await env.repository.add_follow(OWN_DID, REMOTE_DID, "3kfollow")
+
+    _run(env, seed())
+    data = env.client.get("/widget/api/browse/profile", params={"actor": "@carol.example.org"}, headers=auth()).json()
+    assert data["did"] == REMOTE_DID and data["is_following"] and data["room_id"] == REMOTE_ROOM
+    assert '<a href="https://example.org"' in data["bio_html"] and "<br>" in data["bio_html"]
+    assert env.client.get("/widget/api/browse/profile", params={"actor": "nobody.example.org"}, headers=auth()).status_code == 404
+    posts = env.client.get("/widget/api/browse/profile/posts", params={"actor": REMOTE_DID}, headers=auth()).json()
+    assert posts["posts"][0]["content_html"] == "mine"
+
+
+def test_import_returns_where_the_post_is(env):
+    response = env.client.post(
+        "/widget/api/import", json={"room_id": WIDGET_ROOM, "url": "https://bsky.app/profile/carol.example.org/post/3kpost"},
+        headers=auth(),
+    )
+    assert response.json() == {"ok": True, "room_id": REMOTE_ROOM, "event_id": "$imported"}
+    assert env.calls.imported == [POST_URI]
+    outsider = env.client.post("/widget/api/import", json={"room_id": "!other:example.org", "url": POST_URI}, headers=auth())
+    assert outsider.status_code == 403
+
+
+# -- Profile ---------------------------------------------------------------------------------
+
+
+def test_own_profile_and_edit(env):
+    assert env.client.get("/widget/api/profile", headers=auth()).json() == {"has_profile": False}
+    assert env.client.post("/widget/api/profile", json={"display_name": "A"}, headers=auth()).status_code == 400
+    add_account(env)
+    env.synapse.state[(PROFILE_ROOM, "m.room.name", "")] = {"name": "Alice"}
+    data = env.client.get("/widget/api/profile", headers=auth()).json()
+    assert data["has_profile"] and data["handle"] == "alice.example.org" and data["room_name"] == "Alice"
+    assert data["indexed"] is False  # the stand-in AppView doesn't know this account
+
+    response = env.client.post("/widget/api/profile", json={"display_name": " Alice B ", "bio": "hi"}, headers=auth())
+    assert response.status_code == 200
+    assert (PROFILE_ROOM, "m.room.name", {"name": "Alice B"}) in env.synapse.state_writes
+    assert (PROFILE_ROOM, "m.room.topic", {"topic": "hi"}) in env.synapse.state_writes
+    assert env.calls.synced == [OWN_DID]
+    assert env.client.post("/widget/api/profile", json={"bio": "x" * 300}, headers=auth()).status_code == 400
+
+    response = env.client.post("/widget/api/upload_avatar", content=b"\x89PNG", headers={**auth(), "Content-Type": "image/png"})
+    assert response.status_code == 200
+    assert (PROFILE_ROOM, "m.room.avatar", {"url": "mxc://example.org/uploaded"}) in env.synapse.state_writes
+    bad = env.client.post("/widget/api/upload_avatar", content=b"x", headers={**auth(), "Content-Type": "text/plain"})
+    assert bad.status_code == 400
+
+
+# -- Settings ------------------------------------------------------------------------------
+
+
+def test_recovery_rooms_and_rejoin(env):
+    add_account(env)
+
+    async def seed():
+        await env.repository.set_user_space(USER, "!space:example.org")
+
+    _run(env, seed())
+    data = env.client.get("/widget/api/recovery_rooms", headers=auth()).json()
+    assert data["profile"] == {"room_id": PROFILE_ROOM, "status": "open"}
+    assert data["space"] == {"room_id": "!space:example.org", "status": "rejoin"}
+    assert data["notifications"]["status"] == "not_created"
+    assert env.client.post("/widget/api/rejoin_room", json={"kind": "space"}, headers=auth()).json() == {"ok": True}
+    assert ("!space:example.org", USER) in env.synapse.invites
+    assert env.client.post("/widget/api/rejoin_room", json={"kind": "notifications"}, headers=auth()).status_code == 404
+    assert env.client.post("/widget/api/rejoin_room", json={"kind": "other"}, headers=auth()).status_code == 400
+
+
+# -- Admin --------------------------------------------------------------------------------------
+
+
+def test_admin_routes_refuse_non_admins(env):
+    for method, path in (
+        ("get", "/widget/api/admin/identities"), ("get", "/widget/api/admin/rooms"),
+        ("get", "/widget/api/admin/backstage_space"), ("post", "/widget/api/admin/backstage_space/invite"),
+        ("get", "/widget/api/admin/settings"), ("post", "/widget/api/admin/settings/bridge.chat_rooms_as_dms"),
+        ("post", "/widget/api/admin/settings/bridge.chat_rooms_as_dms/reset"),
+    ):
+        assert getattr(env.client, method)(path, headers=auth(USER)).status_code == 403, path
+
+
+def test_admin_identities_and_rooms(env):
+    add_account(env)
+
+    async def seed():
+        await env.repository.save_remote_account(RemoteAccount(REMOTE_DID, "carol.example.org", "https://pds.example.net", "@at_b:example.org", REMOTE_ROOM))
+        await env.repository.set_notifications_room(USER, "!notes:example.org")
+
+    _run(env, seed())
+    identities = env.client.get("/widget/api/admin/identities", headers=auth(ADMIN)).json()["identities"]
+    assert identities == [{
+        "did": OWN_DID, "handle": "alice.example.org", "owner_matrix_id": USER, "room_id": PROFILE_ROOM,
+        "registered": True, "active": True, "created_at": "2026-11-27",
+    }]
+    assert "signing_key_hex" not in json.dumps(identities)
+    rooms = env.client.get("/widget/api/admin/rooms", headers=auth(ADMIN)).json()["rooms"]
+    assert {(r["kind"], r["room_id"]) for r in rooms} == {
+        ("Profile", PROFILE_ROOM), ("Notifications", "!notes:example.org"), ("Remote User", REMOTE_ROOM),
+    }
+
+
+def test_backstage_space_card(env):
+    assert env.client.get("/widget/api/admin/backstage_space", headers=auth(ADMIN)).json() == {"enabled": False, "room_id": None}
+    assert env.client.post("/widget/api/admin/backstage_space/invite", headers=auth(ADMIN)).status_code == 409
+    env.app.state.config = dataclasses.replace(
+        env.config, bridge=dataclasses.replace(env.config.bridge, backstage_space_enabled=True)
+    )
+    assert env.client.get("/widget/api/admin/backstage_space", headers=auth(ADMIN)).json() == {
+        "enabled": True, "room_id": "!backstage:example.org",
+    }
+    response = env.client.post("/widget/api/admin/backstage_space/invite", headers=auth(ADMIN))
+    assert response.json() == {"ok": True, "room_id": "!backstage:example.org"}
+    assert ("!backstage:example.org", ADMIN) in env.synapse.invites
+    assert env.synapse.created == 1
+
+
+def test_admin_settings_list_set_reset(env):
+    data = env.client.get("/widget/api/admin/settings", headers=auth(ADMIN)).json()
+    assert data["overrides_enabled"] is True
+    by_key = {item["key"]: item for item in data["settings"]}
+    assert by_key["appservice.as_token"]["value"] is None and by_key["appservice.as_token"]["sensitive"]
+    assert "as-secret" not in json.dumps(data) and "hs-secret" not in json.dumps(data)
+    assert by_key["bridge.domain"]["editable"] is False
+    assert by_key["appservice.other_command_prefixes"]["value"] == [";"]
+
+    response = env.client.post("/widget/api/admin/settings/atproto.catchup_minutes", json={"value": 0}, headers=auth(ADMIN))
+    assert response.json() == {"key": "atproto.catchup_minutes", "value": 0, "source": "database"}
+    assert env.app.state.config.atproto.catchup_minutes == 0
+    assert env.app.state.base_config.atproto.catchup_minutes == 5
+    item = next(i for i in env.client.get("/widget/api/admin/settings", headers=auth(ADMIN)).json()["settings"] if i["key"] == "atproto.catchup_minutes")
+    assert item["source"] == "database" and item["value"] == 0
+
+    for key, value in (("bridge.domain", "x.example"), ("atproto.catchup_minutes", "soon"), ("appservice.command_prefix", ";")):
+        assert env.client.post(f"/widget/api/admin/settings/{key}", json={"value": value}, headers=auth(ADMIN)).status_code == 400
+    assert env.client.post("/widget/api/admin/settings/atproto.catchup_minutes", json={}, headers=auth(ADMIN)).status_code == 400
+
+    response = env.client.post("/widget/api/admin/settings/atproto.catchup_minutes/reset", headers=auth(ADMIN))
+    assert response.json() == {"key": "atproto.catchup_minutes", "value": 5, "source": "config"}
+    assert env.app.state.config.atproto.catchup_minutes == 5
+
+
+def test_admin_settings_kill_switch(env):
+    async def seed():
+        await env.repository.set_value(KEY_PREFIX + "bridge.chat_rooms_as_dms", "true")
+
+    _run(env, seed())
+    locked = dataclasses.replace(env.config, bridge=dataclasses.replace(env.config.bridge, allow_db_setting_overrides=False))
+    env.app.state.base_config = env.app.state.config = locked
+    data = env.client.get("/widget/api/admin/settings", headers=auth(ADMIN)).json()
+    assert data["overrides_enabled"] is False
+    assert not any(item["editable"] for item in data["settings"])
+    assert all(item["source"] == "config" for item in data["settings"])
+    for path in ("/widget/api/admin/settings/bridge.chat_rooms_as_dms", "/widget/api/admin/settings/bridge.chat_rooms_as_dms/reset"):
+        assert env.client.post(path, json={"value": False}, headers=auth(ADMIN)).status_code == 400
+    assert _run(env, env.repository.get_value(KEY_PREFIX + "bridge.chat_rooms_as_dms")) == "true"  # kept, not deleted

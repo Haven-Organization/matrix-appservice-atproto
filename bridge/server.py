@@ -44,6 +44,7 @@ from bridge.follows import unfollow_departed
 from bridge.remote_accounts import apply_room_settings
 from bridge.room_widget import add_missing_widgets
 from bridge.widget import router as widget_router
+from bridge.widget_browse import router as widget_browse_router
 from bridge.repository import BridgeRepository
 from bridge.storage import open_repository
 from bridge.synapse_client import SynapseClient, SynapseError
@@ -306,5 +307,6 @@ def create_app(
     app.include_router(admin_router)
     app.include_router(appservice_router)
     app.include_router(widget_router)
+    app.include_router(widget_browse_router)
     app.add_exception_handler(PdsError, pds_error_handler)
     return app
