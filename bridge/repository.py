@@ -312,6 +312,10 @@ class BridgeRepository(Protocol):
 
     async def delete_value(self, key: str) -> None: ...
 
+    async def list_values(self, prefix: str) -> dict[str, str]:
+        """Every stored value whose key starts with ``prefix``, by key."""
+        ...
+
     # -- per-user rooms -----------------------------------------------------
     async def get_user_space(self, matrix_user_id: str) -> str | None: ...
 

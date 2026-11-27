@@ -29,11 +29,12 @@ from bridge.appservice_routes import router as appservice_router
 from bridge.atproto.firehose import Firehose
 from bridge.atproto.routes import router as atproto_router
 from bridge.atproto.xrpc import pds_error_handler, router as xrpc_router
+from bridge.bridge_settings import effective_config
 from bridge.config import BridgeConfig
 from bridge.commands import bot_mxid
 from bridge.handle_provisioning import audit_handle_claims
 from bridge.bridge_info import refresh_all_bridge_info
-from bridge.chat import chat_loop, ensure_declaration
+from bridge.chat import chat_loop, ensure_all_declarations
 from bridge.jetstream import JetstreamFeed, catch_up_loop
 from bridge.matrix_records import register_matrix_sources
 from bridge.notification_poller import notification_loop
@@ -81,8 +82,7 @@ async def _wait_for_synapse_ready(synapse: SynapseClient, base_url: str) -> None
 
 async def _ensure_bot_user(synapse: SynapseClient, config: BridgeConfig) -> None:
     """Register the bot's Matrix account (a no-op once it exists) and apply
-    its configured profile -- only where that differs, since every profile
-    write makes Synapse rewrite the bot's membership in each of its rooms."""
+    its configured profile."""
     try:
         await synapse.register_appservice_user(config.appservice.bot_localpart)
     except SynapseError as exc:
@@ -95,6 +95,14 @@ async def _ensure_bot_user(synapse: SynapseClient, config: BridgeConfig) -> None
                 exc,
             )
             return
+    await sync_bot_profile(synapse, config)
+
+
+async def sync_bot_profile(synapse: SynapseClient, config: BridgeConfig) -> None:
+    """Apply the configured bot name and avatar, only where they differ:
+    every profile write makes Synapse rewrite the bot's membership in each
+    of its rooms. Also run when either setting changes (see
+    ``bridge.bridge_settings``)."""
     mxid = bot_mxid(config)
     try:
         profile = await synapse.get_profile(mxid)
@@ -143,6 +151,10 @@ def build_handle_policy(config: BridgeConfig) -> HandlePolicy:
     )
 
 
+def build_handle_prober(http_client: httpx.AsyncClient, config: BridgeConfig) -> HandleRoutingProber | None:
+    return HandleRoutingProber(http_client, config.bridge.domain) if config.handles.verify_routing else None
+
+
 async def _announce_to_relays(pds: Pds, repository: BridgeRepository) -> None:
     """Once the server is accepting connections, tell the relays this PDS
     is (back) up so they resubscribe -- pointless before any account exists."""
@@ -159,19 +171,6 @@ async def _startup_room_passes(app: FastAPI) -> None:
             await room_pass(app)
         except Exception:
             logger.exception("Startup pass %s failed", room_pass.__name__)
-
-
-async def _ensure_chat_declarations(app: FastAPI) -> None:
-    """Every account needs its chat declaration published to receive
-    chats; accounts made before chat existed (or before the setting was
-    changed) get theirs here."""
-    if app.state.config.atproto.chat_poll_seconds <= 0:
-        return
-    for account in await app.state.repository.list_accounts():
-        try:
-            await ensure_declaration(app, account)
-        except Exception:
-            logger.warning("Could not publish chat declaration for %s", account.did, exc_info=True)
 
 
 async def _wildcard_self_check(prober: HandleRoutingProber, domain: str) -> None:
@@ -209,22 +208,25 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.config = config
+        # What config.yaml says, never changed; app.state.config is that
+        # with the settings changed from the widget folded in (see
+        # bridge.bridge_settings), and is what everything else reads.
+        app.state.base_config = config
         app.state.repository = repository or open_repository(config)
+        app.state.config = await effective_config(config, app.state.repository)
+        effective = app.state.config
 
         http_client = httpx.AsyncClient(timeout=15.0)
         app.state.http_client = http_client
 
-        app.state.handle_policy = build_handle_policy(config)
-        app.state.handle_prober = (
-            HandleRoutingProber(http_client, config.bridge.domain) if config.handles.verify_routing else None
-        )
+        app.state.handle_policy = build_handle_policy(effective)
+        app.state.handle_prober = build_handle_prober(http_client, effective)
 
         app.state.synapse = synapse or SynapseClient(
             config.synapse.base_url, as_token=config.appservice.as_token, admin_token=config.synapse.admin_token
         )
         await _wait_for_synapse_ready(app.state.synapse, config.synapse.base_url)
-        await _ensure_bot_user(app.state.synapse, config)
+        await _ensure_bot_user(app.state.synapse, effective)
 
         app.state.firehose = Firehose(app.state.repository)
         app.state.record_sources = RecordSources()
@@ -239,7 +241,7 @@ def create_app(
             server_name=config.synapse.server_name,
             public_base_url=config.bridge.public_base_url,
             plc_directory=config.atproto.plc_directory,
-            relays=config.atproto.relays,
+            relays=effective.atproto.relays,
         )
         for account, endpoint in await app.state.pds.accounts_on_other_endpoint():
             logger.warning(
@@ -272,7 +274,7 @@ def create_app(
         catch_up_task = asyncio.create_task(catch_up_loop(app))
         bridge_info_task = asyncio.create_task(refresh_all_bridge_info(app))
         chat_task = asyncio.create_task(chat_loop(app))
-        declarations_task = asyncio.create_task(_ensure_chat_declarations(app))
+        declarations_task = asyncio.create_task(ensure_all_declarations(app))
         room_settings_task = asyncio.create_task(_startup_room_passes(app))
         tasks = (
             self_check_task, relay_task, jetstream_task, notifications_task, catch_up_task, bridge_info_task,

@@ -679,6 +679,16 @@ class SqliteBridgeRepository:
     async def delete_value(self, key: str) -> None:
         await self._run(lambda conn: conn.execute("DELETE FROM bridge_state WHERE key = ?", (key,)))
 
+    async def list_values(self, prefix: str) -> dict[str, str]:
+        # substr rather than LIKE: a key's "_" or "%" must match literally.
+        def query(conn: sqlite3.Connection) -> dict[str, str]:
+            rows = conn.execute(
+                "SELECT key, value FROM bridge_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+            ).fetchall()
+            return {row[0]: row[1] for row in rows}
+
+        return await self._run(query)
+
     # -- per-user rooms -----------------------------------------------------
 
     async def _get_user_room(self, column: str, matrix_user_id: str) -> str | None:

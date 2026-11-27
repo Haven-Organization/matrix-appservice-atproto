@@ -115,6 +115,15 @@ class Pds:
     def handle_of(self, account: Account) -> str:
         return self._handle_policy.handle_for_label(account.label)
 
+    def update_settings(
+        self, *, handle_policy: HandlePolicy, handle_prober: HandleRoutingProber | None, relays: list[str]
+    ) -> None:
+        """Take changed handle rules and relays (see ``bridge.bridge_settings``)
+        without a restart."""
+        self._handle_policy = handle_policy
+        self._handle_prober = handle_prober
+        self._relays = list(relays)
+
     def next_record_key(self) -> str:
         """A fresh timestamp-ordered record key."""
         return self._clock.next()

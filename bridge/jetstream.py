@@ -61,6 +61,8 @@ _IDLE_CURSOR_MARGIN_US = 60_000_000
 _SEEN_EVENTS = 5000
 _FIRST_CATCH_UP_DELAY = 20.0
 # Every this many catch-up rounds is also a profile refresh.
+# How often a loop that is turned off looks whether it was turned back on.
+_IDLE_RECHECK = 60
 _PROFILE_REFRESH_EVERY = 12
 
 
@@ -144,15 +146,19 @@ async def handle_event(app: FastAPI, event: dict[str, Any], accounts: dict[str, 
 
 
 async def catch_up_loop(app: FastAPI) -> None:
-    interval = app.state.config.atproto.catchup_minutes * 60
-    if interval <= 0:
-        return
+    # The interval is read every round, so a change made from the widget's
+    # settings (including turning the check off with 0, or back on) applies
+    # without a restart. While off, it looks again every _IDLE_RECHECK.
     # The first check comes soon after startup: whatever was posted while
     # the bridge was down may be beyond what the feed will replay.
     delay = _FIRST_CATCH_UP_DELAY
     rounds = 0
     while True:
         await asyncio.sleep(delay)
+        interval = app.state.config.atproto.catchup_minutes * 60
+        if interval <= 0:
+            delay = _IDLE_RECHECK
+            continue
         delay = interval
         try:
             for remote in await app.state.repository.list_followed_accounts():

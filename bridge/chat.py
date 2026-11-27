@@ -45,6 +45,9 @@ from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
 
+# How often a turned-off loop looks whether it was turned back on.
+_IDLE_RECHECK = 60
+
 DECLARATION_COLLECTION = "chat.bsky.actor.declaration"
 # The chat service's limit is 1000 graphemes; code points never exceed that.
 _MAX_MESSAGE_LENGTH = 1000
@@ -94,6 +97,18 @@ async def ensure_declaration(app: FastAPI, account: Account) -> None:
         return  # chat is turned off: nothing would ever read a chat
     record = {"$type": DECLARATION_COLLECTION, "allowIncoming": app.state.config.atproto.chat_allow_incoming}
     await app.state.pds.put_record(account.did, DECLARATION_COLLECTION, "self", record)
+
+
+async def ensure_all_declarations(app: FastAPI) -> None:
+    """Publish every account's chat declaration: at startup (for accounts
+    made before chat existed) and whenever the chat settings change."""
+    if app.state.config.atproto.chat_poll_seconds <= 0:
+        return
+    for account in await app.state.repository.list_accounts():
+        try:
+            await ensure_declaration(app, account)
+        except Exception:
+            logger.warning("Could not publish chat declaration for %s", account.did, exc_info=True)
 
 
 async def ensure_chat_room(
@@ -479,10 +494,13 @@ async def poll_chats(app: FastAPI, account: Account) -> None:
 
 
 async def chat_loop(app: FastAPI) -> None:
-    interval = app.state.config.atproto.chat_poll_seconds
-    if interval <= 0:
-        return
+    # The interval is read every round, so a settings change (including 0
+    # for off, or back on) applies without a restart.
     while True:
+        interval = app.state.config.atproto.chat_poll_seconds
+        if interval <= 0:
+            await asyncio.sleep(_IDLE_RECHECK)
+            continue
         await asyncio.sleep(interval)
         try:
             for account in await app.state.repository.list_accounts():

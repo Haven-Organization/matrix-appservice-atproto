@@ -42,6 +42,9 @@ from bridge.repository import Account, RemoteAccount
 
 logger = logging.getLogger(__name__)
 
+# How often a turned-off loop looks whether it was turned back on.
+_IDLE_RECHECK = 60
+
 _LIST_METHOD = "app.bsky.notification.listNotifications"
 _BLOCK_COLLECTION = "app.bsky.graph.block"
 _LIKE_COLLECTION = "app.bsky.feed.like"
@@ -537,10 +540,13 @@ async def nudge_notifications(app: FastAPI, record: dict[str, Any]) -> None:
 
 
 async def notification_loop(app: FastAPI) -> None:
-    interval = app.state.config.atproto.notification_poll_seconds
-    if interval <= 0:
-        return
+    # The interval is read every round, so a settings change (including 0
+    # for off, or back on) applies without a restart.
     while True:
+        interval = app.state.config.atproto.notification_poll_seconds
+        if interval <= 0:
+            await asyncio.sleep(_IDLE_RECHECK)
+            continue
         await asyncio.sleep(interval)
         try:
             for account in await app.state.repository.list_accounts():

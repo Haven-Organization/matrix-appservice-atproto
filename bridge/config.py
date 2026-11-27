@@ -124,6 +124,10 @@ class BridgeSection:
     # members join ghost rooms without an invite (one membership event
     # instead of two). See bridge.backstage_space. Off by default.
     backstage_space_enabled: bool = False
+    # Let bridge admins change settings from the widget's Admin page, stored
+    # in the database over what this file says. Always read from this file;
+    # false ignores every stored change (without deleting it).
+    allow_db_setting_overrides: bool = True
 
     def resolved_internal_base_url(self) -> str:
         return self.internal_base_url or f"http://{self.listen_host}:{self.listen_port}"
@@ -417,6 +421,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         world_readable_remote_rooms=bool(bridge_raw.get("world_readable_remote_rooms", False)),
         accept_federated_knocks=bool(bridge_raw.get("accept_federated_knocks", False)),
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
+        allow_db_setting_overrides=bool(bridge_raw.get("allow_db_setting_overrides", True)),
     )
 
     synapse_section = SynapseSection(

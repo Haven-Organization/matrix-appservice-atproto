@@ -12,6 +12,8 @@ atproto:
 
 The bridge reads `config.yaml` once, at startup, so restart it after a change. The path is the first argument to `main.py`, else the `BRIDGE_CONFIG` environment variable, else `./config.yaml`.
 
+Bridge admins can also change most settings without a restart from the room widget's Admin, Settings page. See [Changing settings from the widget](#changing-settings-from-the-widget).
+
 ## Contents
 
 - [In the sample config](#in-the-sample-config)
@@ -30,6 +32,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
   - [Notifications](#notifications)
   - [Chat](#chat)
 - [`encrypted_media`](#encrypted_media)
+- [Changing settings from the widget](#changing-settings-from-the-widget)
 
 ---
 
@@ -49,7 +52,7 @@ These are documented inline in `config.example.yaml` and only summarised here.
 | `appservice.registration_path` | required | Where the registration file is written. |
 | `appservice.id`, `hs_token`, `as_token` | required | AppService identity and its two secrets. |
 | `appservice.bot_localpart` | `bluesky` | The bot's username. |
-| `appservice.bot_display_name` / `bot_avatar_mxc` | unset (not managed) | The bot's profile, applied at startup. |
+| `appservice.bot_display_name` / `bot_avatar_mxc` | unset (not managed) | The bot's profile, applied at startup and right away when changed from the widget. |
 | `appservice.user_prefix` | `at_` | Username prefix of ghost users. Changing it later orphans existing ghosts and needs the registration regenerated. |
 | `appservice.command_prefix` | `]` | What a command starts with when the bot isn't tagged. |
 | `appservice.other_command_prefixes` | `[]` | Other bots' command prefixes. A message whose first line is one of them followed directly by a word and a space (or nothing), or by a space (an aside), is never published. Must not include `command_prefix`. See [Sharing a Profile Room with other bridges](FEATURES.md#sharing-a-profile-room-with-other-bridges). |
@@ -87,6 +90,12 @@ bridge:
 ```
 
 Synapse server admins count as well if [`synapse.admin_token`](#synapseadmin_token) is set.
+
+#### `bridge.allow_db_setting_overrides`
+
+**Default:** `true`
+
+Whether bridge admins may change settings from the widget's Admin, Settings page. Always read from `config.yaml`; with `false` the page is read-only and settings stored there are ignored (not deleted). See [Changing settings from the widget](#changing-settings-from-the-widget).
 
 #### `bridge.admin_token`
 
@@ -398,3 +407,11 @@ Give every bridge the same list, e.g. `["@fediverse:example.org", "@bluesky:exam
 **Default:** `5`
 
 How long each bridge waits, per place in [`bridges`](#encrypted_mediabridges), for the ones before it to ask first.
+
+## Changing settings from the widget
+
+The widget's Admin, Settings page lists every setting with its current value and a description. Bridge admins (see [`bridge.admins`](#bridgeadmins)) can change the ones marked editable there; a change is stored in the bridge's database (the `bridge_state` table, keys starting `setting:`), takes precedence over `config.yaml`, and applies straight away. "Reset to config.yaml value" removes the stored change.
+
+Not editable there, only in `config.yaml`: secrets (tokens, passwords, the Postgres DSN, whose values are never shown), deployment settings (`bridge.domain`, `public_base_url`, listen address, `internal_base_url`, `synapse.*`, `appservice.registration_path`, `id`, `user_prefix`, `bot_localpart`, `storage.*`, the PLC directory, AppView and chat service addresses), settings read only at startup (`atproto.jetstream_urls`, `logging.level`), and privilege settings (`bridge.admins`, `bridge.allow_db_setting_overrides`, `synapse.admin_token`).
+
+Changing the room access settings or `set_msc4501_profile_room`/`msc4503_external_handle` updates every existing room in the background, as a restart would. Changing `chat_poll_seconds` or `chat_allow_incoming` republishes every account's chat declaration. The bot's name and avatar, the handle rules and the relays are applied right away.
