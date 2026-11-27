@@ -23,6 +23,12 @@ from bridge.atproto.identity import (
     list_records,
     resolve_did,
 )
+from bridge.backstage_space import (
+    creation_join_rule,
+    ensure_ghost_access,
+    join_ghost_to_backstage_space,
+    maybe_fast_join_ghost,
+)
 from bridge.bridge_info import send_bridge_info
 from bridge.ghost_ids import did_for_ghost, ghost_user_id
 from bridge.matrix_records import POST_COLLECTION, PROFILE_COLLECTION, PROFILE_RKEY
@@ -294,11 +300,15 @@ async def create_remote_room(
     """Create a Remote User Room for the account and dress it: MSC4501
     markings, banner, bridge info. Raises ``SynapseError`` on failure."""
     synapse = app.state.synapse
+    # With the backstage space on, the room lets space members in and the
+    # ghost joins without an invite; any failure falls back to the invite.
+    in_space = await join_ghost_to_backstage_space(app, ghost)
+    join_rule, join_rule_allow = await creation_join_rule(app, app.state.config.bridge.ghost_room_join_rule)
     room_id = await synapse.create_room(
         as_user_id=_bot(app),
         name=label,
         topic=description,
-        invite=[ghost],
+        invite=None if in_space and join_rule_allow else [ghost],
         avatar_mxc=avatar_mxc,
         room_type=SOCIAL_PROFILE_ROOM_TYPE,
         # The ghost whose room this is sits at the bot's own level;
@@ -306,10 +316,14 @@ async def create_remote_room(
         power_level_users={ghost: 100},
         power_level_events={SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
         predecessor=predecessor,
-        join_rule=app.state.config.bridge.ghost_room_join_rule,
+        join_rule=join_rule,
+        join_rule_allow=join_rule_allow,
         history_visibility=remote_room_history_visibility(app),
     )
-    await synapse.join_room(room_id, as_user_id=ghost)
+    if not (in_space and join_rule_allow and await maybe_fast_join_ghost(app, room_id=room_id, ghost=ghost)):
+        if in_space and join_rule_allow:
+            await synapse.invite_user(room_id, ghost, as_user_id=_bot(app))
+        await synapse.join_room(room_id, as_user_id=ghost)
     await _mark_profile_room(app, ghost, room_id)
     await _apply_banner(app, identity, ghost, room_id, profile)
     await send_bridge_info(app, room_id=room_id, did=identity.did, display_name=label, avatar_mxc=avatar_mxc)
@@ -496,7 +510,9 @@ async def backfill_thread(app: FastAPI, remote: RemoteAccount, root_uri: str, ro
                 if identity is None:
                     continue
                 ghost, *_ = await ensure_ghost(app, identity)
-                if ghost not in await synapse.get_joined_members(remote.room_id, as_user_id=_bot(app)):
+                if ghost not in await synapse.get_joined_members(
+                    remote.room_id, as_user_id=_bot(app)
+                ) and not await ensure_ghost_access(app, room_id=remote.room_id, ghost=ghost):
                     await synapse.invite_user(remote.room_id, ghost, as_user_id=_bot(app))
                     await synapse.join_room(remote.room_id, as_user_id=ghost)
                 author = RemoteAccount(did, identity.handle, identity.pds, ghost, remote.room_id)

@@ -47,6 +47,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.atproto.identity import _PUBLIC_APPVIEW, fetch_public, get_blob, get_record, post_url, resolve_did
+from bridge.backstage_space import ensure_ghost_access
 from bridge.matrix_records import POST_COLLECTION
 from bridge.msc4501 import (
     EXTERNAL_HANDLE_FIELD,
@@ -223,11 +224,15 @@ async def social_relation(app: FastAPI, rel_type: str, target: PostRef | None, *
 
 
 async def _ensure_ghost_in_room(app: FastAPI, ghost: str, room_id: str) -> bool:
-    """Get ``ghost`` into ``room_id`` (the bot invites, the ghost joins).
-    False if that isn't possible -- a room the bot can't invite into."""
+    """Get ``ghost`` into ``room_id``: without an invite through the
+    backstage space when that's on (see ``bridge.backstage_space``),
+    otherwise the bot invites and the ghost joins. False if that isn't
+    possible, as in a room the bot can't invite into."""
     synapse = app.state.synapse
     try:
         if ghost in await synapse.get_joined_members(room_id, as_user_id=_bot(app)):
+            return True
+        if await ensure_ghost_access(app, room_id=room_id, ghost=ghost):
             return True
         await synapse.invite_user(room_id, ghost, as_user_id=_bot(app))
         await synapse.join_room(room_id, as_user_id=ghost)

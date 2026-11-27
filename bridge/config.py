@@ -120,6 +120,10 @@ class BridgeSection:
     # Let in knocks from users on other homeservers too. Off by default:
     # who is admitted to this server's rooms is this server's call.
     accept_federated_knocks: bool = False
+    # Keep one hidden "backstage" space every ghost joins once, and let its
+    # members join ghost rooms without an invite (one membership event
+    # instead of two). See bridge.backstage_space. Off by default.
+    backstage_space_enabled: bool = False
 
     def resolved_internal_base_url(self) -> str:
         return self.internal_base_url or f"http://{self.listen_host}:{self.listen_port}"
@@ -412,6 +416,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         local_profile_room_join_rule=local_profile_room_join_rule,
         world_readable_remote_rooms=bool(bridge_raw.get("world_readable_remote_rooms", False)),
         accept_federated_knocks=bool(bridge_raw.get("accept_federated_knocks", False)),
+        backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
     )
 
     synapse_section = SynapseSection(

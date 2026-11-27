@@ -122,6 +122,12 @@ Give Remote User Rooms `history_visibility: world_readable`, so their posts and 
 
 Also let in knocks from users on other homeservers. Off, such a knock is left for someone already in the room to answer.
 
+#### `bridge.backstage_space_enabled`
+
+**Default:** `false`
+
+Keep one hidden "backstage" space that every ghost joins once, and give the rooms ghosts are brought into (Remote User Rooms, and Profile Rooms when a ghost replies in one) a `restricted`/`knock_restricted` join rule that allows that space's members in. A ghost then joins with one membership event instead of an invite plus a join. New Remote User Rooms are created that way; other rooms convert the first time a ghost needs in, keeping any rule already there and never touching a `public` room. A room whose join rule the bridge isn't allowed to change keeps using invites. Chat and notifications rooms are never changed. `adhoc_backfill_backstage_space.py` converts existing rooms up front. The space's room ID is kept in the bot's account data.
+
 ### Chat rooms
 
 #### `bridge.chat_rooms_as_dms`

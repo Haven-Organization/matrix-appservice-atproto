@@ -134,6 +134,7 @@ class SynapseClient:
         preset: str = "private_chat",
         predecessor: dict[str, str] | None = None,
         join_rule: str | None = None,
+        join_rule_allow: list[dict[str, Any]] | None = None,
         history_visibility: str | None = None,
     ) -> str:
         """Create an invite-only room as ``as_user_id``. Returns the room ID.
@@ -143,6 +144,8 @@ class SynapseClient:
 
         ``join_rule`` (e.g. ``"knock"``) and ``history_visibility`` (e.g.
         ``"world_readable"``), if given, override the preset's.
+        ``join_rule_allow`` is the ``allow`` list for a ``restricted`` or
+        ``knock_restricted`` join rule.
 
         ``power_level_users``/``power_level_events`` are applied on top of
         the defaults. The creator must not be given a level in a v12+ room
@@ -161,7 +164,10 @@ class SynapseClient:
         if avatar_mxc:
             initial_state.append({"type": "m.room.avatar", "state_key": "", "content": {"url": avatar_mxc}})
         if join_rule:
-            initial_state.append({"type": "m.room.join_rules", "state_key": "", "content": {"join_rule": join_rule}})
+            join_rules_content: dict[str, Any] = {"join_rule": join_rule}
+            if join_rule_allow:
+                join_rules_content["allow"] = join_rule_allow
+            initial_state.append({"type": "m.room.join_rules", "state_key": "", "content": join_rules_content})
         if history_visibility:
             initial_state.append(
                 {"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": history_visibility}}
@@ -200,6 +206,26 @@ class SynapseClient:
 
     async def join_room(self, room_id: str, *, as_user_id: str) -> None:
         await self._request("POST", f"/_matrix/client/v3/join/{room_id}", as_user_id=as_user_id)
+
+    async def get_account_data(self, user_id: str, event_type: str) -> dict[str, Any] | None:
+        """``user_id``'s global account data of ``event_type``, or ``None``
+        if it has none."""
+        try:
+            return await self._request(
+                "GET", f"/_matrix/client/v3/user/{quote(user_id, safe='@:')}/account_data/{event_type}", as_user_id=user_id
+            )
+        except SynapseError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    async def set_account_data(self, user_id: str, event_type: str, content: dict[str, Any]) -> None:
+        await self._request(
+            "PUT",
+            f"/_matrix/client/v3/user/{quote(user_id, safe='@:')}/account_data/{event_type}",
+            json_body=content,
+            as_user_id=user_id,
+        )
 
     async def get_joined_members(self, room_id: str, *, as_user_id: str) -> list[str]:
         result = await self._request("GET", f"/_matrix/client/v3/rooms/{room_id}/joined_members", as_user_id=as_user_id)
