@@ -34,7 +34,7 @@ from bridge.atproto.service_auth import service_auth_token
 from bridge.matrix_records import POST_COLLECTION
 from bridge.notifications import notify_user
 from bridge.post_lookup import locate_post_by_uri
-from bridge.post_mirroring import matrix_event_link, mirror_post
+from bridge.post_mirroring import _quoted_uri, matrix_event_link, mirror_post
 from bridge.previews import PREVIEW_TEXT_LIMIT, build_preview_media_content, fetch_post_preview, quote_block
 from bridge.reaction_mirroring import LIKE_EMOJI, REPOST_EMOJI, mirror_reaction
 from bridge.remote_accounts import ensure_ghost
@@ -239,6 +239,39 @@ async def _mirror_reply(app: FastAPI, notification: dict[str, Any]) -> None:
     await mirror_post(app, remote, parts[2], record, cid=str(notification.get("cid", "")))
 
 
+async def _mirror_quote(app: FastAPI, notification: dict[str, Any]) -> None:
+    """Put a quote-post of a local user's post where the conversation is:
+    in the quoted post's own room (Profile Room or wherever it's tracked),
+    from the quoter's ghost. Same reasoning as ``_mirror_reply`` -- without
+    this, a quote only ever produced the DM notification below, with no
+    Matrix-side record of it at all, unlike a reply (confirmed 2026-11-27).
+    ``mirror_post`` itself already builds the MSC4501 repost relation and
+    quoted-post preview for any record whose ``embed`` quotes something in
+    Matrix -- the same path an ordinary live-feed quote-post already goes
+    through -- so this only has to work out WHERE an unfollowed quoter's
+    post goes, the one thing the live feed doesn't need (it only ever
+    mirrors posts from FOLLOWED accounts, who already have a room)."""
+    author = notification.get("author") if isinstance(notification.get("author"), dict) else {}
+    record = notification.get("record")
+    parts = str(notification.get("uri", "")).removeprefix("at://").split("/")
+    did = str(author.get("did", ""))
+    if not did or len(parts) != 3 or not isinstance(record, dict):
+        return
+    repository = app.state.repository
+    if await repository.get_account(did) is not None:
+        return  # another local user's quote already lives in Matrix
+    remote = await repository.get_remote_account(did)
+    if remote is None:
+        identity = await resolve_did(app.state.http_client, did, plc_directory=app.state.config.atproto.plc_directory)
+        quoted = await locate_post_by_uri(app, _quoted_uri(record.get("embed")))
+        if identity is None or quoted is None:
+            return
+        ghost, *_ = await ensure_ghost(app, identity)
+        # Not followed here, so no room of their own: only the quoted post's.
+        remote = RemoteAccount(did, identity.handle, identity.pds, ghost, quoted.room_id)
+    await mirror_post(app, remote, parts[2], record, cid=str(notification.get("cid", "")))
+
+
 # How long a notification waits for the live feed to finish mirroring the
 # post it is about (importing a conversation can take a while).
 _MIRROR_WAIT_SECONDS = 120.0
@@ -299,13 +332,21 @@ async def _poll_account(app: FastAPI, account: Account) -> int:
             continue
         reason = notification.get("reason")
         uri = str(notification.get("uri", ""))
-        # A reply is threaded into the Profile Room first, so that its
-        # notification can link to (and preview) it there.
+        # A reply/quote is mirrored into Matrix first, so that its own
+        # notification can link to (and preview) it there -- a quote gets
+        # the same treatment as a reply (added 2026-11-27): both have a
+        # real anchor in Matrix to mirror against, unlike a bare mention,
+        # which doesn't reference anything of the mentioned user's at all.
         if reason == "reply":
             try:
                 await _mirror_reply(app, notification)
             except Exception:
                 logger.exception("Mirroring reply %s failed", notification.get("uri"))
+        elif reason == "quote":
+            try:
+                await _mirror_quote(app, notification)
+            except Exception:
+                logger.exception("Mirroring quote %s failed", notification.get("uri"))
         if uri not in await _delivered(app, account.did):
             await _await_mirroring(app, uri)
         if uri in await _delivered(app, account.did):
