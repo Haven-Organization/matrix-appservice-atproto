@@ -26,6 +26,7 @@ from fastapi import FastAPI
 
 from bridge.msc4501 import SOCIAL_BODY_FIELD
 from bridge.synapse_client import SynapseError
+from bridge.video_thumbnails import VIDEO_INFO_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,10 @@ async def fetch_post_preview(
             "filename": str(content.get("filename") or content.get("body") or "")
             or f"{msgtype[2:]}.{_EXTENSIONS.get(mimetype, 'bin')}",
         }
+        if msgtype == "m.video":
+            # Its poster frame, size and duration (bridge.video_thumbnails),
+            # for a preview reusing the same upload.
+            media["video_info"] = {k: info[k] for k in VIDEO_INFO_FIELDS if k in info}
         image, video = (media, None) if msgtype == "m.image" else (None, media)
     return text, content, image, video
 
@@ -120,7 +125,7 @@ def build_preview_media_content(
         "format": "org.matrix.custom.html",
         "formatted_body": formatted_caption,
         "url": media["mxc"],
-        "info": {"mimetype": media["mimetype"], "w": media["width"], "h": media["height"]},
+        "info": {"mimetype": media["mimetype"], "w": media["width"], "h": media["height"], **media.get("video_info", {})},
     }
 
 

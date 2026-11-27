@@ -70,6 +70,7 @@ from bridge.previews import (
 )
 from bridge.repository import MirroredPost, RemoteAccount
 from bridge.synapse_client import SynapseError
+from bridge.video_thumbnails import video_info_fields
 
 logger = logging.getLogger(__name__)
 
@@ -317,6 +318,8 @@ async def _send_post(
                 ratio = item["ratio"] if isinstance(item["ratio"], dict) else {}
                 if isinstance(ratio.get("width"), int) and isinstance(ratio.get("height"), int):
                     info["w"], info["h"] = ratio["width"], ratio["height"]
+                if item["kind"] == "m.video":
+                    info.update(await video_info_fields(synapse, data, as_user_id=ghost))
                 content.update(msgtype=item["kind"], url=mxc, info=info, filename=filename)
                 embedded = True
         # Whatever isn't embedded is linked: everything past the first
@@ -345,7 +348,10 @@ async def _send_post(
                 msgtype="m.video" if preview_media.get("video") else "m.image",
                 url=preview_media["mxc"],
                 filename=preview_media["filename"],
-                info={"mimetype": preview_media["mimetype"], "w": preview_media["width"], "h": preview_media["height"]},
+                info={
+                    "mimetype": preview_media["mimetype"], "w": preview_media["width"], "h": preview_media["height"],
+                    **preview_media.get("video_info", {}),
+                },
             )
         if plain_body:
             # On an image or video, a body distinct from the filename is
