@@ -37,7 +37,7 @@ to something reposted through another bridge sharing the Profile Room
 original's address, only when the card itself doesn't carry it (read once
 from the reposted event, which may not stay readable). v2 is a post of
 its own instead of a link card, for a card with media or no address
-(``repost_card_record_v2``): "🔁 Reposted X's post" ("post" linking to the
+(``repost_card_record_v2``): "🔁 reposted X's post:" ("post" linking to the
 original if there is an address), the reposted text, and the card's image
 or video embedded. Kept: ``media`` (that embed) and ``link``, as in v1.
 v3 is v2 but for the text (``repost_card_record_v3``): a ``social.body``
@@ -346,7 +346,7 @@ def reply_header_link(event: dict[str, Any]) -> str | None:
 
 
 def reply_header(event: dict[str, Any], kept: dict[str, Any] | None) -> tuple[str, list[_LinkSpan]] | None:
-    """v5's header and its link: "↩ In reply to X's post", "post" linking to
+    """v5's header and its link: "⤵️ Reply to X's post:", "post" linking to
     the answered post. From the event's reply relation, else from ``kept``
     (an edit that dropped it); ``None`` if neither says what is answered."""
     relation = social_reply_relation(event.get("content") or {})
@@ -358,8 +358,11 @@ def reply_header(event: dict[str, Any], kept: dict[str, Any] | None) -> tuple[st
     else:
         return None
     author = _clip(name, _MAX_CARD_TITLE_LENGTH) if isinstance(name, str) and name.strip() else ""
-    text = f"↩ In reply to {author}'s post" if author else "↩ In reply to a post"
-    return text, [(len(text) - len("post"), len(text), link)] if isinstance(link, str) and link else []
+    # Same emoji/wording/colon as every sibling bridge's own reply header
+    # (confirmed drifted -- "↩ In reply to", no colon -- until 2026-11-27).
+    text = f"⤵️ Reply to {author}'s post:" if author else "⤵️ Reply to a post:"
+    span = (len(text) - len("post:"), len(text) - len(":"), link)
+    return text, [span] if isinstance(link, str) and link else []
 
 
 def rich_post_parts(
@@ -557,7 +560,7 @@ def repost_card_record_v1(
 ) -> dict[str, Any] | None:
     """The post standing for a repost made through another bridge -- of a
     fediverse or Nostr post, say, which Bluesky can't repost natively:
-    "🔁 Reposted X's post" with a link card to the original, titled with
+    "🔁 reposted X's post:" with a link card to the original, titled with
     its author and described with its text. ``thumb`` (a blob of the
     card's preview image) is fixed when the post is first made, so the
     caller supplies it, as it does ``link`` when the card has no
@@ -582,7 +585,11 @@ def repost_card_record_v1(
         external["thumb"] = thumb
     return {
         "$type": POST_COLLECTION,
-        "text": f"🔁 Reposted {author}'s post" if author else "🔁 Reposted a post",
+        # Same lowercase "reposted" + colon as every sibling bridge's own
+        # repost header (confirmed drifted -- capitalized, no colon --
+        # until 2026-11-27). No facet needed here: "post" isn't a link in
+        # this version, the embed card below is.
+        "text": f"🔁 reposted {author}'s post:" if author else "🔁 reposted a post:",
         "createdAt": _timestamp(int(event.get("origin_server_ts", 0))),
         "embed": {"$type": EXTERNAL_EMBED_TYPE, "external": external},
     }
@@ -591,8 +598,8 @@ def repost_card_record_v1(
 def repost_card_record_v2(
     event: dict[str, Any], *, media: dict[str, Any] | None = None, link: str | None = None
 ) -> dict[str, Any] | None:
-    """v1, but a post of its own rather than a link card: "🔁 Reposted X's
-    post", with "post" linking to the original if there is an address, the
+    """v1, but a post of its own rather than a link card: "🔁 reposted X's
+    post:", with "post" linking to the original if there is an address, the
     reposted text below, and ``media`` (an images or video embed of the
     card's own media, fixed when the post is first made) embedded. ``None``
     if the event can't produce it (redacted, not a repost card, nothing to
@@ -648,13 +655,17 @@ def _repost_card_post(
         return None
     name = relation.get("displayname")
     author = _clip(name, _MAX_CARD_TITLE_LENGTH) if isinstance(name, str) and name.strip() else ""
-    text = f"🔁 Reposted {author}'s post" if author else "🔁 Reposted a post"
+    # Same lowercase "reposted" + colon as every sibling bridge's own
+    # repost header (confirmed drifted -- capitalized, no colon -- until
+    # 2026-11-27). The colon sits right after the "post" word, which is
+    # still what the facet below links -- not the colon itself.
+    text = f"🔁 reposted {author}'s post:" if author else "🔁 reposted a post:"
     record: dict[str, Any] = {"$type": POST_COLLECTION, "text": text}
     if link is not None:
-        start = len(text[: -len("post")].encode("utf-8"))
+        start = len(text[: -len("post:")].encode("utf-8"))
         record["facets"] = [
             {
-                "index": {"byteStart": start, "byteEnd": start + len("post")},
+                "index": {"byteStart": start, "byteEnd": start + len("post".encode("utf-8"))},
                 "features": [{"$type": "app.bsky.richtext.facet#link", "uri": link}],
             }
         ]

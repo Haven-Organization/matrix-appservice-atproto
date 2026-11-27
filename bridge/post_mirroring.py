@@ -58,6 +58,7 @@ from bridge.msc4501 import (
     external_handle_value,
     mirrored_post_event_type,
     social_relates_to,
+    strip_social_body_for_post_event_type,
 )
 from bridge.post_lookup import PostRef, locate_post_by_uri
 from bridge.previews import (
@@ -373,6 +374,7 @@ async def _send_post(
             if own_plain and "formatted_body" in content:
                 content[SOCIAL_BODY_FIELD] = own_plain
                 content[SOCIAL_FORMATTED_BODY_FIELD] = own_html
+        strip_social_body_for_post_event_type(content, event_type)
         return [await synapse.send_message_event(room_id, content, as_user_id=ghost, ts=ts, event_type=event_type)]
     except SynapseError:
         logger.warning("Mirroring into %s failed", room_id, exc_info=True)
@@ -704,7 +706,9 @@ async def _quoted_post_render(
         quoted_parts.append(f"{image_html}<br>{html.escape(media['filename'])}")
     quoted_html = f"<blockquote>{'<br>'.join(quoted_parts)}</blockquote>" if quoted_parts else ""
     plain = f"🔁 reposted {author_name}'s post:" + (f"\n{quoted_plain}" if quoted_plain else "") + f"\n{link}"
-    formatted = f'<p>🔁 reposted {author_html}\'s <a href="{html.escape(link, quote=True)}">post</a></p>{quoted_html}'
+    formatted = (
+        f'<p>🔁 reposted {author_html}\'s <a href="{html.escape(link, quote=True)}">post</a>:</p>{quoted_html}'
+    )
     return (plain, formatted), relation, media
 
 
@@ -794,9 +798,11 @@ async def mirror_repost(app: FastAPI, remote: RemoteAccount, rkey: str, record: 
         content[EXTERNAL_HANDLE_FIELD] = external_handle_value(config, handle=remote.handle)
     # Shown at the time of the repost, not of the original post.
     ts = _timestamp_ms({"createdAt": record.get("createdAt")})
+    repost_event_type = mirrored_post_event_type(config)
+    strip_social_body_for_post_event_type(content, repost_event_type)
     try:
         event_id = await synapse.send_message_event(
-            remote.room_id, content, as_user_id=remote.ghost_user_id, ts=ts, event_type=mirrored_post_event_type(config)
+            remote.room_id, content, as_user_id=remote.ghost_user_id, ts=ts, event_type=repost_event_type
         )
     except SynapseError:
         logger.warning("Mirroring repost %s failed", uri, exc_info=True)

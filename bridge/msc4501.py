@@ -65,6 +65,18 @@ def mirrored_post_event_type(config: Any) -> str:
     return SOCIAL_POST_EVENT_TYPE if config.bridge.use_msc4501_post_event_type else "m.room.message"
 
 
+def strip_social_body_for_post_event_type(content: dict[str, Any], event_type: str) -> None:
+    """MSC4501: social.body/social.formatted_body MUST NOT be set on
+    social.post-typed events -- a dedicated post has no non-compliant room
+    timeline to accommodate, so there's nothing for them to duplicate away
+    from. Call right before sending, once ``content`` is otherwise
+    finished; a no-op (safe to call unconditionally) when neither field is
+    present or ``event_type`` isn't the dedicated post type."""
+    if event_type == SOCIAL_POST_EVENT_TYPE:
+        content.pop(SOCIAL_BODY_FIELD, None)
+        content.pop(SOCIAL_FORMATTED_BODY_FIELD, None)
+
+
 def social_relates_to(
     rel_type: str,
     *,
