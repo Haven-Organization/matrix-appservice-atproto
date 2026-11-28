@@ -126,7 +126,7 @@ async def fetch_notifications(app: FastAPI, account: Account) -> list[dict[str, 
 
 
 # The emoji a notification leads with.
-_TYPE_EMOJI = {"follow": "👤", "like": "👍", "repost": "🔁", "reply": "💬", "mention": "💬", "quote": "🔁"}
+_TYPE_EMOJI = {"follow": "👤", "like": "👍", "repost": "🔁", "reply": "⤵️", "mention": "🔔", "quote": "🔁"}
 
 
 async def _author_ghost(app: FastAPI, did: str) -> str | None:
