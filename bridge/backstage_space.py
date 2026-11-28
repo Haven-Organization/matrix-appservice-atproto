@@ -188,7 +188,10 @@ async def maybe_upgrade_join_rule(app: FastAPI, room_id: str) -> bool:
             return True
         allow.append(condition)
     elif rule in _UPGRADES:
-        rule, allow = _UPGRADES[rule], [condition]
+        # Keep any allow list left over from a restricted form, so other
+        # bridges' backstage spaces aren't dropped.
+        allow = [c for c in (current or {}).get("allow") or [] if c != condition] + [condition]
+        rule = _UPGRADES[rule]
     else:
         return False
     try:

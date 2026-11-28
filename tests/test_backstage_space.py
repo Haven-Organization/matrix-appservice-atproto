@@ -269,3 +269,32 @@ def test_backfill_finds_remote_and_profile_rooms_and_their_ghosts() -> None:
     by_room, ghosts = run(backfill._ghosts_by_room(app, rooms, BOT))
     assert by_room == {remote_room: [GHOST], profile_room: [OTHER_GHOST]}
     assert ghosts == {GHOST, OTHER_GHOST}
+
+
+def test_the_settings_pass_keeps_the_backstage_restriction() -> None:
+    """Startup convergence of the configured join rule mustn't undo the
+    backstage space: knock_restricted is knock, restricted is invite."""
+    synapse = FakeSynapse()
+    app = _app(synapse)
+    other = {"type": "m.room_membership", "room_id": OTHER_SPACE}
+    kept = synapse.add_room("knock_restricted", allow=[other])
+    run(remote_accounts._converge_join_rule(app, kept, "knock"))
+    assert synapse.state_writes == []
+    # A real change of setting keeps the allow list in the new rule's restricted form.
+    run(remote_accounts._converge_join_rule(app, kept, "invite"))
+    assert synapse.rooms[kept]["join_rules"] == {"join_rule": "restricted", "allow": [other]}
+    run(remote_accounts._converge_join_rule(app, kept, "public"))
+    assert synapse.rooms[kept]["join_rules"] == {"join_rule": "public"}
+    plain = synapse.add_room("invite")
+    run(remote_accounts._converge_join_rule(app, plain, "knock"))
+    assert synapse.rooms[plain]["join_rules"] == {"join_rule": "knock"}
+
+
+def test_an_upgrade_keeps_a_leftover_allow_list() -> None:
+    synapse = FakeSynapse()
+    app = _app(synapse)
+    other = {"type": "m.room_membership", "room_id": OTHER_SPACE}
+    room = synapse.add_room("knock", allow=[other])
+    assert run(backstage_space.maybe_upgrade_join_rule(app, room)) is True
+    rules = synapse.rooms[room]["join_rules"]
+    assert rules["join_rule"] == "knock_restricted" and rules["allow"][0] == other and len(rules["allow"]) == 2

@@ -215,6 +215,29 @@ async def _converge_state(app: FastAPI, room_id: str, event_type: str, key: str,
         logger.info("Could not set %s in %s", event_type, room_id, exc_info=True)
 
 
+# The backstage space turns a room's join rule into its restricted form,
+# with an allow list; that form still counts as the configured rule.
+_RESTRICTED_FORM = {"knock": "knock_restricted", "invite": "restricted"}
+
+
+async def _converge_join_rule(app: FastAPI, room_id: str, wanted: str) -> None:
+    """Set the room's join rule to ``wanted`` if it differs. A restricted
+    form of it (the backstage space's doing) already matches, and a room
+    moved between knock and invite keeps its allow list. Best-effort."""
+    synapse = app.state.synapse
+    try:
+        current = await synapse.get_room_state(room_id, "m.room.join_rules", as_user_id=_bot(app)) or {}
+        rule, allow = current.get("join_rule"), current.get("allow") or []
+        if rule in (wanted, _RESTRICTED_FORM.get(wanted)):
+            return
+        content: dict[str, Any] = {"join_rule": wanted}
+        if allow and wanted in _RESTRICTED_FORM:
+            content = {"join_rule": _RESTRICTED_FORM[wanted], "allow": allow}
+        await synapse.send_state_event(room_id, "m.room.join_rules", content, as_user_id=_bot(app))
+    except SynapseError:
+        logger.info("Could not set the join rule of %s", room_id, exc_info=True)
+
+
 async def sync_remote_settings(app: FastAPI, remote: RemoteAccount) -> None:
     """Bring an account's ghost and Remote User Room into line with the
     current settings, either way: the room's MSC4501 owner, join rule and
@@ -226,7 +249,7 @@ async def sync_remote_settings(app: FastAPI, remote: RemoteAccount) -> None:
     synapse = app.state.synapse
     ghost, room_id = remote.ghost_user_id, remote.room_id
     await _converge_state(app, room_id, SOCIAL_PROFILE_USER_ID_STATE_TYPE, "user_id", ghost)
-    await _converge_state(app, room_id, "m.room.join_rules", "join_rule", config.bridge.ghost_room_join_rule)
+    await _converge_join_rule(app, room_id, config.bridge.ghost_room_join_rule)
     await _converge_state(
         app, room_id, "m.room.history_visibility", "history_visibility", remote_room_history_visibility(app)
     )
@@ -267,9 +290,7 @@ async def apply_room_settings(app: FastAPI) -> None:
         await sync_remote_settings(app, remote)
     for account in await repository.list_accounts():
         if account.profile_room_id:
-            await _converge_state(
-                app, account.profile_room_id, "m.room.join_rules", "join_rule", config.bridge.local_profile_room_join_rule
-            )
+            await _converge_join_rule(app, account.profile_room_id, config.bridge.local_profile_room_join_rule)
 
 
 async def ensure_ghost(app: FastAPI, identity: RemoteIdentity) -> tuple[str, str, str | None, str | None, dict]:
