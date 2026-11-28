@@ -326,7 +326,7 @@ async def create_remote_room(
         await synapse.join_room(room_id, as_user_id=ghost)
     await _mark_profile_room(app, ghost, room_id)
     await _apply_banner(app, identity, ghost, room_id, profile)
-    await send_bridge_info(app, room_id=room_id, did=identity.did, display_name=label, avatar_mxc=avatar_mxc)
+    await send_bridge_info(app, room_id=room_id, did=identity.did)
     await add_bridge_widget(app, room_id)
     return room_id
 
@@ -362,7 +362,7 @@ async def refresh_remote_account(app: FastAPI, remote: RemoteAccount, identity: 
     label, _, avatar_mxc, profile = await _apply_profile(app, identity, updated.ghost_user_id, updated.room_id)
     await _apply_banner(app, identity, updated.ghost_user_id, updated.room_id, profile)
     await apply_pinned_post(app, updated, profile)
-    await send_bridge_info(app, room_id=updated.room_id, did=identity.did, display_name=label, avatar_mxc=avatar_mxc)
+    await send_bridge_info(app, room_id=updated.room_id, did=identity.did)
     return updated
 
 

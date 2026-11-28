@@ -130,12 +130,4 @@ async def sync_profile_record(app: FastAPI, account: Account) -> None:
     )
     record = await profile_record_from_room(synapse, source, as_user_id=bot)
     await app.state.pds.put_record(account.did, PROFILE_COLLECTION, PROFILE_RKEY, record, source=source)
-    # Keep the room's bridge info naming the account as it now appears.
-    name = await synapse.get_room_state(account.profile_room_id, "m.room.name", as_user_id=bot)
-    await send_bridge_info(
-        app,
-        room_id=account.profile_room_id,
-        did=account.did,
-        display_name=(name or {}).get("name") or app.state.pds.handle_of(account),
-        avatar_mxc=(images["avatar"] or {}).get("mxc"),
-    )
+    await send_bridge_info(app, room_id=account.profile_room_id, did=account.did)

@@ -25,19 +25,15 @@ PROTOCOL_ID = "atproto"
 PROTOCOL_DISPLAY_NAME = "AT Protocol"
 
 
-async def send_bridge_info(
-    app: FastAPI, *, room_id: str, did: str, display_name: str | None, avatar_mxc: str | None
-) -> None:
+async def send_bridge_info(app: FastAPI, *, room_id: str, did: str) -> None:
     """Tag ``room_id`` as bridged to the account ``did``. Best-effort: the
     room is fully usable without it. Safe to repeat: state that already
     says this is left alone."""
     config = app.state.config
     bot = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    # The channel is only its ID: a name or avatar here would go stale,
+    # and keeping it current costs state events on every profile edit.
     channel: dict = {"id": did}
-    if display_name:
-        channel["displayname"] = display_name
-    if avatar_mxc:
-        channel["avatar_url"] = avatar_mxc
     protocol: dict = {"id": PROTOCOL_ID, "displayname": PROTOCOL_DISPLAY_NAME}
     if config.appservice.bot_avatar_mxc:
         # The bot's own avatar doubles as the protocol's icon.
@@ -46,32 +42,29 @@ async def send_bridge_info(
     state_key = f"{PROTOCOL_ID}://{did}"
     for event_type in _EVENT_TYPES:
         try:
-            if await app.state.synapse.get_room_state(room_id, event_type, state_key, as_user_id=bot) == content:
+            if _same(await app.state.synapse.get_room_state(room_id, event_type, state_key, as_user_id=bot), content):
                 continue
             await app.state.synapse.send_state_event(room_id, event_type, content, as_user_id=bot, state_key=state_key)
         except SynapseError:
             logger.info("Could not set %s state event in %s", event_type, room_id, exc_info=True)
 
 
+def _same(current: dict | None, content: dict) -> bool:
+    """Whether ``current`` already says what ``content`` does. A channel
+    name or avatar left by older versions doesn't count as a difference:
+    rewriting every room just to drop them would be the noise they cost."""
+    if not current:
+        return False
+    channel = {k: v for k, v in (current.get("channel") or {}).items() if k not in ("displayname", "avatar_url")}
+    return {**current, "channel": channel} == content
+
+
 async def refresh_all_bridge_info(app: FastAPI) -> None:
     """Make sure every existing Profile Room and Remote User Room carries
-    current bridge info -- run at startup, so rooms made before this
+    current bridge info: run at startup, so rooms made before this
     existed (or before the bot's avatar was configured) get it too."""
     repository = app.state.repository
-    synapse = app.state.synapse
-    config = app.state.config
-    bot = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
-
-    async def room_details(room_id: str) -> tuple[str | None, str | None]:
-        try:
-            name = await synapse.get_room_state(room_id, "m.room.name", as_user_id=bot)
-            avatar = await synapse.get_room_state(room_id, "m.room.avatar", as_user_id=bot)
-        except SynapseError:
-            return None, None
-        return (name or {}).get("name"), (avatar or {}).get("url")
-
     rooms = [(a.profile_room_id, a.did) for a in await repository.list_accounts() if a.profile_room_id]
     rooms += [(r.room_id, r.did) for r in await repository.list_remote_accounts()]
     for room_id, did in rooms:
-        name, avatar = await room_details(room_id)
-        await send_bridge_info(app, room_id=room_id, did=did, display_name=name, avatar_mxc=avatar)
+        await send_bridge_info(app, room_id=room_id, did=did)
