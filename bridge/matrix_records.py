@@ -46,6 +46,12 @@ uncaptioned image) is left out, and a card without one takes the reposted
 post's, from the relation's inline copy. The embedded media may now come
 from that copy too, but ``media`` is kept, so that needs no new version.
 New cards with media or no address are v3.
+v4 is every new card (``repost_card_record_v4``), matching the Nostr
+bridge: "🔁 reposted X's post:", the reposted text with its line breaks
+kept (falling back to the inline copy's own ``body``, which a Haven repost
+record's copy carries instead of ``social.body``), and "RT: <link>" as the
+last line. The embed is ``media`` if kept, else a link card to the
+original. Kept: ``media`` and ``link``, as in v3.
 
 Profiles: v1 is the original. v2 adds ``pinned``, the post pinned in the
 Profile Room (``{"event_id", "ref"}``, ``ref`` a strong reference to it);
@@ -628,6 +634,76 @@ def repost_card_record_v3(
     return _repost_card_post(event, relation, repost_card_text(content), media=media, link=link)
 
 
+def repost_card_record_v4(
+    event: dict[str, Any], *, media: dict[str, Any] | None = None, link: str | None = None
+) -> dict[str, Any] | None:
+    """Every repost card, as the Nostr bridge's: "🔁 reposted X's post:",
+    the reposted text with its line breaks (``repost_card_text_v2``), and
+    "RT: <link>" as the last line, the link a link facet. ``media`` is
+    embedded if there is any, or else a link card to the original titled
+    with its author. ``None`` if the event can't produce it (redacted, not
+    a repost card, nothing to show: no media, text or address)."""
+    if is_redacted(event):
+        return None
+    content = event.get("content") or {}
+    relation = repost_relation(content)
+    if relation is None:
+        return None
+    link = external_url(event) or link
+    said = repost_card_text_v2(content)
+    if media is None and link is None and not said:
+        return None
+    name = relation.get("displayname")
+    author = _clip(name, _MAX_CARD_TITLE_LENGTH) if isinstance(name, str) and name.strip() else ""
+    heading = f"🔁 reposted {author}'s post:" if author else "🔁 reposted a post:"
+    footer = f"RT: {link}" if link is not None else ""
+    room = MAX_POST_LENGTH - len(heading) - (len(footer) + 2 if footer else 0) - 2
+    said = _clip_keeping_lines(said, room) if said and room > 1 else ""
+    text = "\n\n".join(part for part in (heading, said, footer) if part)
+    record: dict[str, Any] = {"$type": POST_COLLECTION, "text": text}
+    if link is not None:
+        start = len(text[: -len(link)].encode("utf-8"))
+        record["facets"] = [
+            {
+                "index": {"byteStart": start, "byteEnd": start + len(link.encode("utf-8"))},
+                "features": [{"$type": "app.bsky.richtext.facet#link", "uri": link}],
+            }
+        ]
+    record["createdAt"] = _timestamp(int(event.get("origin_server_ts", 0)))
+    if media is not None:
+        record["embed"] = media
+    elif link is not None:
+        record["embed"] = {
+            "$type": EXTERNAL_EMBED_TYPE,
+            "external": {"uri": link, "title": author or link, "description": ""},
+        }
+    return record
+
+
+def _clip_keeping_lines(text: str, limit: int) -> str:
+    """``_clip``, but keeping the text's line breaks (blank lines squeezed
+    to one)."""
+    lines = [" ".join(line.split()) for line in text.strip().splitlines()]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def repost_card_text_v2(content: dict[str, Any]) -> str:
+    """``repost_card_text``, falling back to the inline copy's own ``body``
+    when it has no ``social.body`` (as a Haven repost record's copy of a
+    mirrored post), unless that copy is itself a repost card."""
+    said = repost_card_text(content)
+    if said:
+        return said
+    relation = repost_relation(content) or {}
+    inline = relation.get("content") if isinstance(relation.get("content"), dict) else {}
+    body = inline.get("body")
+    if not isinstance(body, str) or not body.strip() or repost_relation(inline) is not None:
+        return ""
+    filenames = {name.strip() for name in (content.get("filename"), inline.get("filename")) if isinstance(name, str)}
+    return "" if body.strip() in filenames else body
+
+
 def repost_card_text(content: dict[str, Any]) -> str:
     """The reposted post's text: the card's ``social.body``, or else that of
     the relation's inline copy of the post -- but not a bare filename,
@@ -877,14 +953,14 @@ def register_matrix_sources(sources: RecordSources, synapse: SynapseClient, *, b
         )
 
     async def rebuild_repost_card(source: dict[str, Any]) -> Any:
-        if source.get("v") not in (1, 2, 3):
+        if source.get("v") not in (1, 2, 3, 4):
             raise ValueError(f"Unknown matrix_repost_card version {source.get('v')!r}")
         event = await fetch_event(source)
         if event is None:
             return None
-        if source["v"] in (2, 3):
+        if source["v"] in (2, 3, 4):
             media = lexjson.from_json(source["media"]) if "media" in source else None
-            build = repost_card_record_v2 if source["v"] == 2 else repost_card_record_v3
+            build = {2: repost_card_record_v2, 3: repost_card_record_v3, 4: repost_card_record_v4}[source["v"]]
             return build(event, media=media, link=source.get("link"))
         thumb = lexjson.from_json(source["thumb"]) if "thumb" in source else None
         return repost_card_record_v1(event, thumb=thumb, link=source.get("link"))

@@ -13,16 +13,14 @@ becomes:
 
 - a native repost, if what it reposts is a Bluesky post -- one in Matrix,
   or one ``external_url`` links to on the web;
-- otherwise, if the card or the post it reposts carries an image or video
-  Bluesky can show, a post of the owner's with it embedded: "🔁 Reposted
-  X's post", "post" linking to the original, and the post's text
-  (``repost_card_record_v3``). A card made through a bridge's widget is
+- otherwise a post of the owner's, as the Nostr bridge's: "🔁 reposted
+  X's post:", the post's text, and "RT: <link>" to the original as the
+  last line (``repost_card_record_v4``). An image or video Bluesky can
+  show, from the card or the post it reposts, is embedded; without one, a
+  link card to the original. A card made through a bridge's widget is
   often plain text, the media only in the relation's inline copy of the
   reposted post (``content``), or only in that post itself; and a reposted
-  post may itself be a repost, its media one level further in;
-- otherwise a post linking to the original: "🔁 Reposted X's post" with a
-  link card titled with X and described with the post's text
-  (``repost_card_record_v1``).
+  post may itself be a repost, its media one level further in.
 
 A card without ``external_url`` takes it from the reposted event itself,
 which the bridges mirror with one, if the bot can read it (a world-readable
@@ -45,8 +43,7 @@ from bridge.interactions import has_record_of
 from bridge.matrix_records import (
     POST_COLLECTION,
     external_url,
-    repost_card_record_v1,
-    repost_card_record_v3,
+    repost_card_record_v4,
     repost_card_source,
     repost_relation,
 )
@@ -146,13 +143,8 @@ async def maybe_publish_repost_card(request: Request, event: dict) -> bool:
         message = await _media_message(request, event, relation)
         if message is not None:
             media = await _build_embed(request, account, message, native_only=True)
-        if media is None and link is not None:
-            # Nothing to show but the address: a link card to it.
-            record = repost_card_record_v1(event, link=kept_link)
-            source = repost_card_source(room_id, event_id, link=kept_link)
-        else:
-            record = repost_card_record_v3(event, media=media, link=kept_link)
-            source = repost_card_source(room_id, event_id, media=media, link=kept_link, v=3)
+        record = repost_card_record_v4(event, media=media, link=kept_link)
+        source = repost_card_source(room_id, event_id, media=media, link=kept_link, v=4)
         if record is None:
             logger.info("Repost card %s has nothing to show (no address, media or text); not published", event_id)
             return True
