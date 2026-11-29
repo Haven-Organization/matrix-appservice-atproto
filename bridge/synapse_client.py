@@ -243,7 +243,11 @@ class SynapseClient:
         """Send a message event. ``ts`` (Unix milliseconds) uses the
         AppService "timestamp massaging" parameter to show the event at
         that time -- a mirrored post's own posting time -- rather than
-        whenever the bridge happened to process it."""
+        whenever the bridge happened to process it. Every
+        ``m.room.message`` carries ``m.mentions`` (see
+        ``with_mentions_default``)."""
+        if event_type == "m.room.message":
+            content = with_mentions_default(content)
         result = await self._request(
             "PUT",
             f"/_matrix/client/v3/rooms/{room_id}/send/{quote(event_type, safe='')}/{uuid.uuid4().hex}",
@@ -429,3 +433,18 @@ class SynapseClient:
             headers={"Authorization": f"Bearer {self._admin_token}"},
         )
         return response.status_code == 200 and bool(response.json().get("admin"))
+
+
+def with_mentions_default(content: dict[str, Any]) -> dict[str, Any]:
+    """``content`` with an empty ``m.mentions`` unless it has its own, and
+    the same for an edit's ``m.new_content``. Under intentional mentions,
+    clients and push rules only fall back to matching a user's name in the
+    text when the key is missing, so an empty one keeps a bot reply or
+    mirrored post that happens to contain someone's name from highlighting
+    for them (as in matrix-appservice-activitypub). A message that is meant
+    to reach someone (a notification) sets its own."""
+    content = {"m.mentions": {}, **content}
+    new_content = content.get("m.new_content")
+    if isinstance(new_content, dict) and "m.mentions" not in new_content:
+        content["m.new_content"] = {**new_content, "m.mentions": content["m.mentions"]}
+    return content

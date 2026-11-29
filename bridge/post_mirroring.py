@@ -135,6 +135,25 @@ def render_text(text: str, facets: Any) -> str:
     return "".join(out).replace("\n", "<br>")
 
 
+async def mentioned_local_users(app: FastAPI, facets: Any) -> list[str]:
+    """The Matrix users whose accounts here a post's mention facets name,
+    for its ``m.mentions``: tagged, the post highlights for them, as
+    matrix-appservice-activitypub does for a mirrored post's Mention tags."""
+    users: list[str] = []
+    for facet in facets if isinstance(facets, list) else []:
+        try:
+            features = facet["features"]
+        except (KeyError, TypeError):
+            continue
+        for feature in features if isinstance(features, list) else []:
+            if not isinstance(feature, dict) or not str(feature.get("$type", "")).endswith("#mention"):
+                continue
+            account = await app.state.repository.get_account(str(feature.get("did", "")))
+            if account is not None and account.matrix_user_id not in users:
+                users.append(account.matrix_user_id)
+    return users
+
+
 def _timestamp_ms(record: dict[str, Any]) -> int | None:
     """The post's own time for display, never in the future (a post can
     claim any ``createdAt`` it likes)."""
@@ -379,6 +398,9 @@ async def _send_post(
             if own_plain and "formatted_body" in content:
                 content[SOCIAL_BODY_FIELD] = own_plain
                 content[SOCIAL_FORMATTED_BODY_FIELD] = own_html
+        mentioned = await mentioned_local_users(app, record.get("facets"))
+        if mentioned:
+            content["m.mentions"] = {"user_ids": mentioned}
         strip_social_body_for_post_event_type(content, event_type)
         return [await synapse.send_message_event(room_id, content, as_user_id=ghost, ts=ts, event_type=event_type)]
     except SynapseError:
