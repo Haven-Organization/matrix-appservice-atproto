@@ -68,7 +68,7 @@ BLOCK_COLLECTION = "app.bsky.graph.block"
 
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
-    "unfollow|following|follow|unblock|block|backfill|banner|create|import|refresh|republish|repost|status|help|"
+    "unfollow|following|follow|unblock|block|backfill|banner|create|import|refresh|republish|repost|status|set|help|"
     "unlink|link|replace|delete|widget|chat|dm"
 )
 
@@ -246,6 +246,8 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         await _handle_create_profile(request, **context)
     elif keyword == "status" and not lowered:
         await _handle_status(request, **context)
+    elif keyword == "set":
+        await _handle_set(request, argument=argument, **context)
     elif keyword == "banner":
         await _handle_banner(request, argument=argument, content=content, **context)
     elif keyword == "follow":
@@ -295,6 +297,20 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
     return True
 
 
+async def _handle_set(request: Request, *, sender: str, room_id: str, argument: str) -> None:
+    """``set``: show or change the sender's own preferences (see
+    ``bridge.user_settings``). They belong to the Matrix user, so it works
+    from any room."""
+    from bridge.user_settings import SettingError, describe
+
+    prefix = request.app.state.config.appservice.command_prefix
+    try:
+        message = await describe(request.app.state.repository, sender, argument.strip(), prefix)
+    except SettingError as error:
+        message = str(error)
+    await notice(request, room_id, message)
+
+
 # -- help ---------------------------------------------------------------------
 
 
@@ -314,6 +330,10 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                     "to post from, in one step.",
                 ),
                 (f"{p}status", "Show your handle, DID and Profile Room."),
+                (
+                    f"{p}set [setting] [on|off|default]",
+                    f'Show or change your own preferences. "{p}set" lists them; "{p}set <setting>" explains one.',
+                ),
                 (
                     f"{p}import follows [handle.example.com]",
                     "Follow every account another Bluesky account follows -- your old account, say. Or reply with "

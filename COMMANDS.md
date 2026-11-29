@@ -21,6 +21,7 @@ Everything that happens without a command (posting, liking, replying, what shows
 - [Profile](#profile)
   - [`]create profile`](#create-profile)
   - [`]status`](#status)
+  - [`]set`](#set)
   - [`]import follows`](#import-follows-handleexamplecom)
   - [`]banner`](#banner-mxcservermediaid)
 - [General](#general)
@@ -72,6 +73,23 @@ Setting up and maintaining your own Bluesky identity.
 **What it does:** Shows your handle, DID, Profile Room and bsky.app profile link.
 
 **Who can run it:** Any local user with an identity.
+
+---
+
+### `]set`
+
+**Syntax:** `]set` or `]set list` (every setting and its value), `]set <setting>` (one, explained), `]set <setting> on|off`, `]set <setting> default`.
+
+**What it does:** Your own preferences, as matrix-appservice-activitypub's `;set`. Current settings:
+
+- `notification_mentions` (default on): whether the bot's notifications of someone's follow, like, repost, reply, mention or quote tag you, so they show in your client's Notifications panel (Element's bell) and highlight like a mention. A notifications room set to "Mentions & keywords" then pings for each; a muted room stays muted. Off, they're plain messages and the room's own notification setting alone decides. Command replies are never tagged.
+- `notify_follows`, `notify_likes`, `notify_reposts`, `notify_quotes`, `notify_replies`, `notify_mentions` (default on): which of the bot's notifications you get: new followers, likes, reposts, quotes, replies and mentions. Off, that kind isn't sent at all. (A reply or quote is still mirrored into Matrix either way.)
+
+The widget's Settings > Notifications tab has a toggle for each of these.
+
+**Who can run it:** Anyone on this homeserver, from any room the bot is in. Settings belong to your Matrix account.
+
+**Notes:** Only a setting you've changed from its default is stored.
 
 ---
 
@@ -352,7 +370,7 @@ The commands below directly manipulate the binding between a Matrix room and a B
 
 The room widget is a small web page served by the bridge (`/widget` under `bridge.public_base_url`) that widget-capable clients such as Element show in a room. It never trusts what its own address says about who you are: it asks your client for a Matrix OpenID token, which your homeserver vouches for, and it only acts in a room you are joined to. Each button runs the same handler the command does, with the same checks, and answers with the same notice in the room.
 
-It covers `create profile`, `follow`, `unfollow`, `block`, `unblock`, `chat`, `import <url>`, `import follows` (from a handle, or a file handed over directly), `backfill` (including the admin-only custom count), `banner` (an image handed over directly), `link profile`, `unlink profile`, `replace room` and `delete profile`. It also shows a list of who you follow, each with an Unfollow button. Importing a post from the widget's Home page answers on the page itself rather than with a notice in the room, and so do profile edits and Room recovery.
+It covers `create profile`, `follow`, `unfollow`, `block`, `unblock`, `chat`, `import <url>`, `import follows` (from a handle, or a file handed over directly), `backfill` (including the admin-only custom count), `banner` (an image handed over directly), `link profile`, `unlink profile`, `replace room` and `delete profile`. It also shows a list of who you follow, each with an Unfollow button. Its Settings > Notifications tab has a toggle for each notification preference (`set`). Importing a post from the widget's Home page answers on the page itself rather than with a notice in the room, and so do profile edits, preference toggles and Room recovery.
 
 For `link profile`, `unlink profile` and `replace room` the page asks "are you sure?" itself and then acts straight away, as matrix-appservice-activitypub's does. `delete profile` is the exception: it can never be undone, since the DID is retired for good, so the button only posts the usual warning in the room, and you confirm it there by replying "confirm".
 

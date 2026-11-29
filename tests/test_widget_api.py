@@ -364,6 +364,19 @@ def test_own_profile_and_edit(env):
     assert bad.status_code == 400
 
 
+def test_notification_settings(env):
+    data = env.client.get("/widget/api/notification_settings", headers=auth()).json()
+    keys = [s["key"] for s in data["settings"]]
+    assert keys[0] == "notification_mentions" and "notify_likes" in keys and "notify_quotes" in keys
+    assert all(s["value"] is True and s["label"] for s in data["settings"])
+    response = env.client.post("/widget/api/notification_settings", json={"key": "notify_likes", "value": False}, headers=auth())
+    assert response.status_code == 200 and response.json()["message"] == "notify_likes is now off."
+    after = {s["key"]: s["value"] for s in env.client.get("/widget/api/notification_settings", headers=auth()).json()["settings"]}
+    assert after["notify_likes"] is False and after["notify_reposts"] is True
+    bad = env.client.post("/widget/api/notification_settings", json={"key": "hide_followers", "value": True}, headers=auth())
+    assert bad.status_code == 400
+
+
 # -- Settings ------------------------------------------------------------------------------
 
 

@@ -12,10 +12,14 @@ their identity so it is there waiting rather than arriving as a surprise
 invite later.
 
 Every notification is an ordinary ``m.text`` message -- never ``m.notice``
-(which clients render quietly, and default push rules never notify for)
-and never tagging the recipient. Whether this room notifies is then
-entirely the recipient's own per-room setting, which is the reason it is a
-room of its own.
+(which clients render quietly, and default push rules never notify for).
+Those about someone's interaction are sent only while the recipient's
+preference for that kind is on (``notify_follows``, ``notify_likes``, ...;
+``set`` or the widget's Settings > Notifications, all on by default), and
+tag the recipient in ``m.mentions`` unless they turned off
+``notification_mentions``, since only highlighted events reach clients'
+Notifications panel. A muted room stays
+muted: a per-room mute wins over the server's mention rule.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from fastapi import FastAPI
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
 from bridge.synapse_client import SynapseError
+from bridge.user_settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -85,14 +90,24 @@ async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | 
     return room_id
 
 
-async def notify_user(app: FastAPI, matrix_user_id: str, content: dict[str, Any]) -> str | None:
+async def notify_user(
+    app: FastAPI, matrix_user_id: str, content: dict[str, Any], *, kind: str | None = None
+) -> str | None:
     """Send ``content`` (a full message-event content dict) to the user's
-    notifications room, creating it first if needed. Returns the event
-    ID, or ``None`` if it couldn't be sent -- best-effort, never meant to
-    block whatever triggered the notification."""
+    notifications room, creating it first if needed. ``kind`` (a
+    ``notify_*`` preference key): it is about someone's interaction with
+    them, so it is dropped while they have that kind off, and tags them
+    (see the module docstring). Returns the event ID, or ``None`` if it
+    wasn't sent: best-effort, never meant to block whatever triggered the
+    notification."""
+    repository = app.state.repository
+    if kind is not None and not await get_setting(repository, matrix_user_id, kind):
+        return None
     room_id = await ensure_notifications_room(app, matrix_user_id)
     if room_id is None:
         return None
+    if kind is not None and await get_setting(repository, matrix_user_id, "notification_mentions"):
+        content = {**content, "m.mentions": {"user_ids": [matrix_user_id]}}
     try:
         return await app.state.synapse.send_message_event(room_id, content, as_user_id=_bot(app))
     except SynapseError:

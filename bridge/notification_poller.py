@@ -39,6 +39,7 @@ from bridge.previews import PREVIEW_TEXT_LIMIT, build_preview_media_content, fet
 from bridge.reaction_mirroring import LIKE_EMOJI, REPOST_EMOJI, mirror_reaction
 from bridge.remote_accounts import ensure_ghost
 from bridge.repository import Account, RemoteAccount
+from bridge.user_settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,12 @@ async def fetch_notifications(app: FastAPI, account: Account) -> list[dict[str, 
         return None
     return notifications if isinstance(notifications, list) else None
 
+
+# Which notify_* preference (bridge.user_settings) each reason falls under.
+_NOTIFICATION_KIND = {
+    "follow": "notify_follows", "like": "notify_likes", "repost": "notify_reposts",
+    "reply": "notify_replies", "mention": "notify_mentions", "quote": "notify_quotes",
+}
 
 # The emoji a notification leads with.
 _TYPE_EMOJI = {"follow": "👤", "like": "👍", "repost": "🔁", "reply": "⤵️", "mention": "🔔", "quote": "🔁"}
@@ -352,11 +359,15 @@ async def _poll_account(app: FastAPI, account: Account) -> int:
                 logger.exception("Mirroring quote %s failed", notification.get("uri"))
         if uri not in await _delivered(app, account.did):
             await _await_mirroring(app, uri)
+        kind = _NOTIFICATION_KIND.get(str(reason))
         if uri in await _delivered(app, account.did):
             handled += 1  # the live feed got there first
+        elif kind is not None and not await get_setting(app.state.repository, account.matrix_user_id, kind):
+            handled += 1  # turned off: settled, so it isn't tried again
+            await _note_delivered(app, account.did, uri)
         else:
             content = await build_notification(app, account, notification)
-            if content is not None and await notify_user(app, account.matrix_user_id, content) is not None:
+            if content is not None and await notify_user(app, account.matrix_user_id, content, kind=kind) is not None:
                 handled += 1
                 await _note_delivered(app, account.did, uri)
         try:
@@ -493,8 +504,12 @@ async def notify_directly(
                     "uri": uri, "cid": cid, "reason": reason, "reasonSubject": subject, "record": record,
                     "author": author,
                 }
+                kind = _NOTIFICATION_KIND.get(reason)
+                if kind is not None and not await get_setting(app.state.repository, account.matrix_user_id, kind):
+                    await _note_delivered(app, did, uri)  # turned off: settled
+                    continue
                 content = await build_notification(app, account, notification)
-                if content is not None and await notify_user(app, account.matrix_user_id, content) is not None:
+                if content is not None and await notify_user(app, account.matrix_user_id, content, kind=kind) is not None:
                     await _note_delivered(app, did, uri)
         except Exception:
             logger.exception("Notifying %s of %s failed", did, uri)

@@ -425,6 +425,42 @@ async def _sync_profile(request: Request, own: Any) -> None:
         raise HTTPException(502, "Saved in your Profile Room, but publishing it to Bluesky failed. Try again shortly.")
 
 
+@router.get("/widget/api/notification_settings")
+async def widget_notification_settings(request: Request) -> JSONResponse:
+    """The Settings > Notifications tab: each notification preference
+    (``bridge.user_settings``) with its label, description and value."""
+    from bridge.user_settings import NOTIFICATION_KEYS, SETTINGS, get_setting
+
+    user = _session_user(request)
+    repository = request.app.state.repository
+    settings = [
+        {
+            "key": key, "label": SETTINGS[key].label, "description": SETTINGS[key].description,
+            "value": await get_setting(repository, user, key),
+        }
+        for key in NOTIFICATION_KEYS
+    ]
+    return JSONResponse({"settings": settings, "has_identity": True}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/widget/api/notification_settings")
+async def widget_set_notification_setting(request: Request) -> JSONResponse:
+    """Turn one notification preference on or off (``{"key", "value"}``),
+    as ``set`` does."""
+    from bridge.user_settings import NOTIFICATION_KEYS, set_setting
+
+    user = _session_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Expected a JSON body")
+    key = body.get("key") if isinstance(body, dict) else None
+    if key not in NOTIFICATION_KEYS:
+        raise HTTPException(400, "Unknown notification setting")
+    message = await set_setting(request.app.state.repository, user, key, "on" if body.get("value") else "off")
+    return JSONResponse({"ok": True, "message": message})
+
+
 @router.post("/widget/api/profile")
 async def widget_edit_profile(request: Request) -> JSONResponse:
     """Change the display name and bio: the Profile Room's name and topic,
@@ -1297,6 +1333,7 @@ _WIDGET_HTML = r"""<html>
   let profileView = null;
   let threadView = null;
   let adminSubTab = "identities";
+  let settingsSubTab = "notifications";
   let sidebarCollapsed = (function () {
     try { return localStorage.getItem("bluesky-bridge-sidebar-collapsed") === "1"; } catch (e) { return false; }
   })();
@@ -2281,6 +2318,46 @@ _WIDGET_HTML = r"""<html>
   // -- Settings ---------------------------------------------------------------
 
   function renderSettingsTab(app) {
+    app.appendChild(el("div", { class: "row" }, [
+      toggleButton("\u{1F514}", "Notifications", settingsSubTab === "notifications", () => { settingsSubTab = "notifications"; render(); }),
+      toggleButton("\u{2699}\u{FE0F}", "General", settingsSubTab === "general", () => { settingsSubTab = "general"; render(); }),
+    ]));
+    if (settingsSubTab === "notifications") renderNotificationSettings(app);
+    else renderGeneralSettings(app);
+  }
+
+  // Settings > Notifications: which of the bot's notifications you get,
+  // and whether they mention you. One toggle per preference, as "set".
+  function renderNotificationSettings(app) {
+    const card = el("div", { class: "card" }, [
+      el("h2", { text: "Notifications" }),
+      el("div", { class: "sub", text: "What the bot tells you about in your notifications room. The same settings as \"" + (ctx.command_prefix || "]") + "set\"." }),
+      el("div", { class: "muted", text: "Loading…" }),
+    ]);
+    app.appendChild(card);
+    function load() {
+      api("/widget/api/notification_settings").then((data) => {
+        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+        for (const s of data.settings) {
+          card.appendChild(el("div", { class: "row" }, [
+            toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
+              e.target.disabled = true;
+              api("/widget/api/notification_settings", { method: "POST", body: { key: s.key, value: !s.value } })
+                .then(() => { toast("Done.", true); load(); })
+                .catch((err) => { toast(err.message, false); e.target.disabled = false; });
+            }),
+          ]));
+          card.appendChild(el("div", { class: "sub", text: s.description }));
+        }
+      }).catch((e) => {
+        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+        card.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your notification settings." }));
+      });
+    }
+    load();
+  }
+
+  function renderGeneralSettings(app) {
     renderThisRoomSection(app);
     if (!ctx.has_profile) { renderGetStartedCard(app); return; }
     renderRoomRecoveryCard(app);
