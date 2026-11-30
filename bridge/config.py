@@ -107,6 +107,10 @@ class BridgeSection:
     # "events" (a snapshot on every event the ghost sends), "both", or
     # "off" (default).
     msc4503_external_handle: str = "off"
+    # Change a ghost's name and avatar together with one member event per
+    # room (MSC4069). Needs the homeserver's support: in Synapse,
+    # experimental_features.msc4069_profile_inhibit_propagation.
+    use_msc4069_inhibit_propagation: bool = False
     # Join rule of a Remote User Room: "knock" (default) lets anyone ask to
     # be let in, and the bridge lets them in (see
     # bridge.membership.maybe_handle_knock); "invite" or "public" otherwise.
@@ -416,6 +420,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         chat_rooms_as_dms=bool(bridge_raw.get("chat_rooms_as_dms", False)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4503_external_handle=msc4503_external_handle,
+        use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),
         ghost_room_join_rule=ghost_room_join_rule,
         local_profile_room_join_rule=local_profile_room_join_rule,
         world_readable_remote_rooms=bool(bridge_raw.get("world_readable_remote_rooms", False)),

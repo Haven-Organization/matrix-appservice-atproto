@@ -203,6 +203,12 @@ Point each ghost's Matrix profile at its room (`org.matrix.msc4501.social.profil
 
 Where each ghost's real Bluesky handle is recorded (MSC4503): as a field on its Matrix profile (`profile`, same homeserver requirement as above), as a snapshot on every event it sends (`events`), or `both`.
 
+#### `bridge.use_msc4069_inhibit_propagation`
+
+**Default:** `false`
+
+When a ghost's name and avatar change together, ask the homeserver to copy them into its rooms once (draft MSC4069). Without it, a room can get two member events, one for the name and one for the avatar. Needs `experimental_features.msc4069_profile_inhibit_propagation: true` in Synapse's `homeserver.yaml`; a homeserver without it ignores the request, and nothing changes.
+
 ---
 
 ## `synapse`

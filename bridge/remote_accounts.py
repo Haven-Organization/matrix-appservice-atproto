@@ -88,12 +88,36 @@ async def _image_mxc(app: FastAPI, identity: RemoteIdentity, ghost: str, ref: ob
     return mxc
 
 
+async def _set_ghost_profile(app: FastAPI, ghost: str, label: str, avatar_mxc: str | None) -> None:
+    """Set the ghost's name and avatar where they differ. The homeserver
+    copies each write into the ghost's rooms; with MSC4069
+    (``bridge.use_msc4069_inhibit_propagation``) a new name waits for the
+    new avatar's copy, which has both, so a room gets one event."""
+    synapse = app.state.synapse
+    try:
+        current = await synapse.get_profile(ghost)
+    except SynapseError:
+        current = {}
+    name_changed = current.get("displayname") != label
+    avatar_changed = bool(avatar_mxc) and current.get("avatar_url") != avatar_mxc
+    name_waits = app.state.config.bridge.use_msc4069_inhibit_propagation and name_changed and avatar_changed
+    if name_changed:
+        await synapse.set_display_name(ghost, label, propagate=not name_waits)
+    if avatar_changed:
+        try:
+            await synapse.set_avatar_url(ghost, avatar_mxc)
+        except SynapseError:
+            if name_waits:
+                await synapse.set_display_name(ghost, label)
+            raise
+
+
 async def _apply_profile(
     app: FastAPI, identity: RemoteIdentity, ghost: str, room_id: str | None
 ) -> tuple[str, str | None, str | None, dict]:
     """Set the ghost's (and, given a room, the room's) name, avatar and
-    topic from the remote profile. Returns the label, bio and avatar mxc
-    used, and the profile record itself."""
+    topic from the remote profile, where they differ. Returns the label,
+    bio and avatar mxc used, and the profile record itself."""
     synapse = app.state.synapse
     config = app.state.config
     response = await get_record(app.state.http_client, identity.pds, identity.did, PROFILE_COLLECTION, PROFILE_RKEY)
@@ -103,10 +127,11 @@ async def _apply_profile(
     description = str(value.get("description") or "").strip() or None
     avatar_mxc = None
     try:
-        await synapse.set_display_name(ghost, label)
-        avatar_mxc = await _image_mxc(app, identity, ghost, value.get("avatar"), kind="avatar")
-        if avatar_mxc:
-            await synapse.set_avatar_url(ghost, avatar_mxc)
+        try:
+            avatar_mxc = await _image_mxc(app, identity, ghost, value.get("avatar"), kind="avatar")
+        except SynapseError:
+            logger.warning("Could not copy the avatar of %s", identity.did, exc_info=True)
+        await _set_ghost_profile(app, ghost, label, avatar_mxc)
         if room_id is not None:
             bot = _bot(app)
             await synapse.send_state_event(room_id, _ROOM_NAME_STATE, {"name": label}, as_user_id=bot)

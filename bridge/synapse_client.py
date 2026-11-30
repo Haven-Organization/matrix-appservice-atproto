@@ -15,6 +15,8 @@ from urllib.parse import quote
 
 import httpx
 
+_NO_PROPAGATION = {"org.matrix.msc4069.propagate": "false"}
+
 
 class SynapseError(Exception):
     """Raised when Synapse returns an error response."""
@@ -99,11 +101,14 @@ class SynapseClient:
         )
         return body["user_id"]
 
-    async def set_display_name(self, user_id: str, display_name: str) -> None:
+    async def set_display_name(self, user_id: str, display_name: str, *, propagate: bool = True) -> None:
+        """``propagate=False``: don't copy it into the user's rooms (MSC4069, on
+        a homeserver that has it; others ignore it)."""
         await self._request(
             "PUT",
             f"/_matrix/client/v3/profile/{user_id}/displayname",
             json_body={"displayname": display_name},
+            params=None if propagate else _NO_PROPAGATION,
             as_user_id=user_id,
         )
 

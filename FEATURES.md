@@ -107,3 +107,4 @@ Rooms and events follow MSC4501 ("Rooms as Social Media Pages") the same way mat
 | `use_msc4501_post_event_type` | off | Mirrored posts are sent as `org.matrix.msc4501.social.post` instead of `m.room.message`. Clients that don't know the type show nothing. |
 | `set_msc4501_profile_room` | off | Each ghost's Matrix profile points at its room. Needs MSC4133 on the homeserver. |
 | `msc4503_external_handle` | off | Records each ghost's real Bluesky handle: `profile`, `events` or `both`. |
+| `use_msc4069_inhibit_propagation` | off | A ghost's new name and avatar reach each room in one member event (needs MSC4069 on the homeserver). |
