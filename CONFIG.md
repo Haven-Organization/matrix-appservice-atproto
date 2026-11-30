@@ -392,7 +392,7 @@ Who may start a chat with a local account: anyone, only accounts it follows (Blu
 
 ## `encrypted_media`
 
-An image or video forwarded out of an end-to-end encrypted room often keeps its file encrypted. Publishing it takes a decrypted copy on the homeserver, which the sender is asked to confirm (reply "confirm", or react 👍 in any skin tone). Several bridges on one server can share that prompt and that copy, so the sender is asked once and the file is decrypted once.
+An image or video forwarded out of an end-to-end encrypted room often keeps its file encrypted. Publishing it takes a decrypted copy on the homeserver, which the sender is asked to confirm (reply "confirm", or react 👍 in any skin tone). React 🔓 instead and you are never asked again (the [`auto_decrypt_media`](COMMANDS.md#set) preference). Several bridges on one server can share that prompt and that copy, so the sender is asked once and the file is decrypted once.
 
 #### `encrypted_media.bridges`
 

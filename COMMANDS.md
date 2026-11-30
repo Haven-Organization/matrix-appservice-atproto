@@ -84,8 +84,9 @@ Setting up and maintaining your own Bluesky identity.
 
 - `notification_mentions` (default on): whether the bot's notifications of someone's follow, like, repost, reply, mention or quote tag you, so they show in your client's Notifications panel (Element's bell) and highlight like a mention. A notifications room set to "Mentions & keywords" then pings for each; a muted room stays muted. Off, they're plain messages and the room's own notification setting alone decides. Command replies are never tagged.
 - `notify_follows`, `notify_likes`, `notify_reposts`, `notify_quotes`, `notify_replies`, `notify_mentions` (default on): which of the bot's notifications you get: new followers, likes, reposts, quotes, replies and mentions. Off, that kind isn't sent at all. (A reply or quote is still mirrored into Matrix either way.)
+- `auto_decrypt_media` (default off): encrypted files you forward out of an end-to-end encrypted room are sent without asking you first, the decrypted copy being made in the background (a failure is still said). Reacting with 🔓 to the bot's question turns it on, here and in the other bridges listed in `encrypted_media.bridges`; `set` and the widget change only this bridge's, so turn it off in each. The widget's Settings > General tab has a toggle for it.
 
-The widget's Settings > Notifications tab has a toggle for each of these.
+The widget's Settings > Notifications tab has a toggle for each of the notification ones.
 
 **Who can run it:** Anyone on this homeserver, from any room the bot is in. Settings belong to your Matrix account.
 

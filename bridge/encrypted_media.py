@@ -23,6 +23,12 @@ listed in ``encrypted_media.bridges`` take turns, in that order:
   it decrypts the file, uploads it once, and announces the copy with a
   ``software.haven.decrypted_media`` event related to the post (a type
   clients don't show).
+- Reacting with 🔓 instead confirms and also turns on the sender's
+  ``auto_decrypt_media`` preference (``bridge.user_settings``): they are
+  never asked again. Every listed bridge that sees the reaction turns on its
+  own. For such a sender, the bridge whose turn it is makes the copy
+  straight away. It first announces, without a ``url``, that it is on it, so
+  a later bridge neither asks nor makes a second copy meanwhile.
 - Every other listed bridge, on seeing that announcement, checks the copy
   is the sender's exact file -- re-encrypting it with the key and IV in
   the post must give the ciphertext's hash, so the announcing bridge
@@ -50,6 +56,7 @@ from bridge.commands import _first_line, bot_mxid, reply_target_event_id
 from bridge.follows import run_in_background
 from bridge.matrix_records import MEDIA_MSGTYPES
 from bridge.synapse_client import SynapseError
+from bridge.user_settings import get_setting, set_setting
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +71,9 @@ CONFIRM_REACTIONS = frozenset(
     key.replace(_VARIATION_SELECTOR, "")
     for key in ("👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿")
 )
+# Confirms, and never asks this sender again.
+ALWAYS_REACTION = "🔓"
+AUTO_SETTING = "auto_decrypt_media"
 _THUMBNAIL_FIELDS = ("thumbnail_file", "thumbnail_info", "thumbnail_url")
 
 # The event the current transaction is handling: what a publishing path
@@ -231,15 +241,21 @@ async def _wait_or_ask(app: FastAPI, event: dict) -> None:
         if rank:
             await asyncio.sleep(rank * app.state.config.encrypted_media.wait_seconds)
             related = await _related(app, room_id, post_id)
-            announce = next((e for e in related if _is_announce(e, post_id)), None)
-            if announce is not None:
-                await handle_announce(app, announce)
+            announces = [e for e in related if _is_announce(e, post_id)]
+            if announces:
+                # One without a url only says a copy is being made.
+                done = next((e for e in announces if (e.get("content") or {}).get("url")), None)
+                if done is not None:
+                    await handle_announce(app, done)
                 return
             if any(_is_prompt(e, post_id) for e in related):
                 return  # a bridge before this one asked: its announcement will come
             if await _earlier_bridge_in_room(app, room_id, rank):
                 return  # it asks, however late: its announcement will come
-        await _ask(app, event)
+        if await get_setting(app.state.repository, event.get("sender", ""), AUTO_SETTING):
+            await _upload_without_asking(app, event)
+        else:
+            await _ask(app, event)
     except Exception:
         logger.exception("Waiting on a decrypted copy of %s failed", post_id)
     finally:
@@ -259,6 +275,15 @@ async def _earlier_bridge_in_room(app: FastAPI, room_id: str, rank: int) -> bool
     return any(b in members for b in _bridges(app)[:rank])
 
 
+async def _upload_without_asking(app: FastAPI, event: dict) -> None:
+    """The sender chose not to be asked: as if they had confirmed, quietly
+    (only a failure is said in the room)."""
+    room_id, post_id = event["room_id"], event["event_id"]
+    if any(b != bot_mxid(app.state.config) for b in _bridges(app)):
+        await _announce(app, room_id, post_id, {}, encrypted_file(_media_content(event)) or {}, None, size=None)
+    await _confirmed(app, room_id, post_id, event.get("sender", ""), quiet=True)
+
+
 async def _ask(app: FastAPI, event: dict) -> None:
     room_id, post_id, sender = event["room_id"], event["event_id"], event.get("sender", "")
     synapse = app.state.synapse
@@ -272,7 +297,10 @@ async def _ask(app: FastAPI, event: dict) -> None:
         "this message is encrypted. To post it to your linked networks, the bridges need one decrypted copy "
         "of it on your homeserver, which they all share."
     )
-    ask = 'Reply "confirm" to this message, or react with 👍, to upload it.'
+    ask = (
+        'Reply "confirm" to this message, or react with 👍, to upload it. '
+        f"React with {ALWAYS_REACTION} to upload it and never be asked again."
+    )
     content = {
         "msgtype": "m.text",
         "body": f"⚠️{name}, {lead}\n\n{ask}",
@@ -294,13 +322,18 @@ async def _ask(app: FastAPI, event: dict) -> None:
 # -- confirmations and announcements --------------------------------------------
 
 
+def _is_always(event: dict) -> bool:
+    key = ((event.get("content") or {}).get("m.relates_to") or {}).get("key")
+    return event.get("type") == "m.reaction" and str(key or "").replace(_VARIATION_SELECTOR, "") == ALWAYS_REACTION
+
+
 def _confirm_target(event: dict) -> str | None:
     """The event a "confirm" reply or a confirming reaction answers."""
     content = event.get("content") or {}
     if event.get("type") == "m.reaction":
         relation = content.get("m.relates_to") or {}
         key = str(relation.get("key") or "").replace(_VARIATION_SELECTOR, "")
-        if relation.get("rel_type") == "m.annotation" and key in CONFIRM_REACTIONS:
+        if relation.get("rel_type") == "m.annotation" and (key in CONFIRM_REACTIONS or key == ALWAYS_REACTION):
             target = relation.get("event_id")
             return target if isinstance(target, str) and target else None
         return None
@@ -331,10 +364,25 @@ async def maybe_handle_encrypted_media(request: Request, event: dict) -> bool:
     if (prompt or {}).get("sender") in set(_bridges(app)) - {bot} and (
         isinstance(field, dict) or "this message is encrypted" in str(prompt_content.get("body") or "")
     ):
+        if _is_always(event) and isinstance(field, dict) and isinstance(field.get("prompt_for"), str):
+            await _never_ask_again(app, room_id, field["prompt_for"], event.get("sender", ""))
         return True  # an answer to a sibling bridge's prompt: it acts on it, and it's never posted here
     if (prompt or {}).get("sender") != bot or not isinstance(field, dict) or not isinstance(field.get("prompt_for"), str):
         return False  # not one of this bridge's prompts (a Danger Zone warning, say)
-    run_in_background(app, _confirmed(app, room_id, field["prompt_for"], event.get("sender", "")))
+    run_in_background(app, _confirmed(app, room_id, field["prompt_for"], event.get("sender", ""), always=_is_always(event)))
+    return True
+
+
+async def _never_ask_again(app: FastAPI, room_id: str, post_id: str, user: str) -> bool:
+    """Turn on ``auto_decrypt_media`` for ``user``, if the post asked about
+    is theirs."""
+    try:
+        post = await app.state.synapse.get_event(room_id, post_id, as_user_id=bot_mxid(app.state.config))
+    except SynapseError:
+        return False
+    if not post or post.get("sender") != user:
+        return False
+    await set_setting(app.state.repository, user, AUTO_SETTING, "on")
     return True
 
 
@@ -350,7 +398,13 @@ async def _thread_notice(app: FastAPI, room_id: str, post_id: str, text: str) ->
         logger.warning("Could not send a notice to %s", room_id, exc_info=True)
 
 
-async def _confirmed(app: FastAPI, room_id: str, post_id: str, confirmer: str) -> None:
+async def _confirmed(
+    app: FastAPI, room_id: str, post_id: str, confirmer: str, *, always: bool = False, quiet: bool = False
+) -> None:
+    """Make the copy and publish the post. ``always``: and never ask its
+    sender again. ``quiet``: they weren't asked, so say nothing if it works."""
+    if always:
+        always = await _never_ask_again(app, room_id, post_id, confirmer)
     synapse = app.state.synapse
     try:
         post = await synapse.get_event(room_id, post_id, as_user_id=bot_mxid(app.state.config))
@@ -382,7 +436,13 @@ async def _confirmed(app: FastAPI, room_id: str, post_id: str, confirmer: str) -
         await _remember(app, file, plain)
     await _announce(app, room_id, post_id, content, file, plain, size=size)
     await _replay(app, post)
-    await _thread_notice(app, room_id, post_id, "✅ Sent.")
+    if quiet:
+        return
+    sent = "✅ Sent."
+    if always:
+        prefix = app.state.config.appservice.command_prefix
+        sent += f' Encrypted files are now sent without asking. "{prefix}set {AUTO_SETTING} off" to be asked again.'
+    await _thread_notice(app, room_id, post_id, sent)
 
 
 async def _decrypt(app: FastAPI, file: dict) -> bytes | None:
@@ -405,17 +465,19 @@ async def _decrypt(app: FastAPI, file: dict) -> bytes | None:
 
 
 async def _announce(
-    app: FastAPI, room_id: str, post_id: str, content: dict, file: dict, plain: str, *, size: int | None
+    app: FastAPI, room_id: str, post_id: str, content: dict, file: dict, plain: str | None, *, size: int | None
 ) -> None:
+    """Without ``plain``: a copy is being made (no ``url`` yet)."""
     info = {k: v for k, v in (content.get("info") or {}).items() if k not in _THUMBNAIL_FIELDS}
     if size is not None:
         info["size"] = size
     announcement = {
         "m.relates_to": {"rel_type": ANNOUNCE_TYPE, "event_id": post_id},
-        "url": plain,
-        "encrypted_url": file["url"],
+        "encrypted_url": file.get("url"),
         "info": info,
     }
+    if plain is not None:
+        announcement["url"] = plain
     try:
         await app.state.synapse.send_message_event(
             room_id, announcement, as_user_id=bot_mxid(app.state.config), event_type=ANNOUNCE_TYPE

@@ -425,11 +425,32 @@ async def _sync_profile(request: Request, own: Any) -> None:
         raise HTTPException(502, "Saved in your Profile Room, but publishing it to Bluesky failed. Try again shortly.")
 
 
+@router.get("/widget/api/general_settings")
+async def widget_general_settings(request: Request) -> JSONResponse:
+    """The Settings > General tab's preferences, as the Notifications tab's."""
+    from bridge.user_settings import GENERAL_KEYS
+
+    return await _preferences(request, GENERAL_KEYS)
+
+
+@router.post("/widget/api/general_settings")
+async def widget_set_general_setting(request: Request) -> JSONResponse:
+    from bridge.user_settings import GENERAL_KEYS
+
+    return await _set_preference(request, GENERAL_KEYS)
+
+
 @router.get("/widget/api/notification_settings")
 async def widget_notification_settings(request: Request) -> JSONResponse:
     """The Settings > Notifications tab: each notification preference
     (``bridge.user_settings``) with its label, description and value."""
-    from bridge.user_settings import NOTIFICATION_KEYS, SETTINGS, get_setting
+    from bridge.user_settings import NOTIFICATION_KEYS
+
+    return await _preferences(request, NOTIFICATION_KEYS)
+
+
+async def _preferences(request: Request, keys: tuple[str, ...]) -> JSONResponse:
+    from bridge.user_settings import SETTINGS, get_setting
 
     user = _session_user(request)
     repository = request.app.state.repository
@@ -438,7 +459,7 @@ async def widget_notification_settings(request: Request) -> JSONResponse:
             "key": key, "label": SETTINGS[key].label, "description": SETTINGS[key].description,
             "value": await get_setting(repository, user, key),
         }
-        for key in NOTIFICATION_KEYS
+        for key in keys
     ]
     return JSONResponse({"settings": settings, "has_identity": True}, headers={"Cache-Control": "no-store"})
 
@@ -447,7 +468,13 @@ async def widget_notification_settings(request: Request) -> JSONResponse:
 async def widget_set_notification_setting(request: Request) -> JSONResponse:
     """Turn one notification preference on or off (``{"key", "value"}``),
     as ``set`` does."""
-    from bridge.user_settings import NOTIFICATION_KEYS, set_setting
+    from bridge.user_settings import NOTIFICATION_KEYS
+
+    return await _set_preference(request, NOTIFICATION_KEYS)
+
+
+async def _set_preference(request: Request, keys: tuple[str, ...]) -> JSONResponse:
+    from bridge.user_settings import set_setting
 
     user = _session_user(request)
     try:
@@ -455,8 +482,8 @@ async def widget_set_notification_setting(request: Request) -> JSONResponse:
     except ValueError:
         raise HTTPException(400, "Expected a JSON body")
     key = body.get("key") if isinstance(body, dict) else None
-    if key not in NOTIFICATION_KEYS:
-        raise HTTPException(400, "Unknown notification setting")
+    if key not in keys:
+        raise HTTPException(400, "Unknown setting")
     message = await set_setting(request.app.state.repository, user, key, "on" if body.get("value") else "off")
     return JSONResponse({"ok": True, "message": message})
 
@@ -2335,14 +2362,27 @@ _WIDGET_HTML = r"""<html>
       el("div", { class: "muted", text: "Loading…" }),
     ]);
     app.appendChild(card);
+    renderToggles(card, "/widget/api/notification_settings", 2, "Couldn't load your notification settings.");
+  }
+
+  // Settings > General: preferences that aren't about notifications.
+  function renderPreferencesCard(app) {
+    const card = el("div", { class: "card" }, [el("h2", { text: "Posting" })]);
+    app.appendChild(card);
+    renderToggles(card, "/widget/api/general_settings", 1, "Couldn't load your settings.");
+  }
+
+  // One toggle per preference, below the card's first ``keep`` nodes.
+  function renderToggles(card, path, keep, failed) {
+    function clear() { while (card.childNodes.length > keep) card.removeChild(card.lastChild); }
     function load() {
-      api("/widget/api/notification_settings").then((data) => {
-        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+      api(path).then((data) => {
+        clear();
         for (const s of data.settings) {
           card.appendChild(el("div", { class: "row" }, [
             toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
               e.target.disabled = true;
-              api("/widget/api/notification_settings", { method: "POST", body: { key: s.key, value: !s.value } })
+              api(path, { method: "POST", body: { key: s.key, value: !s.value } })
                 .then(() => { toast("Done.", true); load(); })
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             }),
@@ -2350,8 +2390,8 @@ _WIDGET_HTML = r"""<html>
           card.appendChild(el("div", { class: "sub", text: s.description }));
         }
       }).catch((e) => {
-        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
-        card.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your notification settings." }));
+        clear();
+        card.appendChild(el("div", { class: "muted", text: e.message || failed }));
       });
     }
     load();
@@ -2360,6 +2400,7 @@ _WIDGET_HTML = r"""<html>
   function renderGeneralSettings(app) {
     renderThisRoomSection(app);
     if (!ctx.has_profile) { renderGetStartedCard(app); return; }
+    renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
     app.appendChild(el("div", { class: "card" }, [
       el("h2", { text: "Follows" }),

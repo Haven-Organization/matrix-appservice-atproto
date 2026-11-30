@@ -377,6 +377,15 @@ def test_notification_settings(env):
     assert bad.status_code == 400
 
 
+def test_general_settings(env):
+    [setting] = env.client.get("/widget/api/general_settings", headers=auth()).json()["settings"]
+    assert setting["key"] == "auto_decrypt_media" and setting["value"] is False and setting["label"]
+    assert env.client.post("/widget/api/general_settings", json={"key": "auto_decrypt_media", "value": True}, headers=auth()).status_code == 200
+    assert env.client.get("/widget/api/general_settings", headers=auth()).json()["settings"][0]["value"] is True
+    bad = env.client.post("/widget/api/general_settings", json={"key": "notify_likes", "value": True}, headers=auth())
+    assert bad.status_code == 400
+
+
 # -- Settings ------------------------------------------------------------------------------
 
 

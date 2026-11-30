@@ -103,12 +103,15 @@ class FakeRepository:
     async def set_value(self, key, value):
         self.values[key] = value
 
+    async def delete_value(self, key):
+        self.values.pop(key, None)
+
 
 @pytest.fixture
 def bridge(monkeypatch):
     synapse = FakeSynapse()
     config = SimpleNamespace(
-        appservice=SimpleNamespace(bot_localpart="bluesky"),
+        appservice=SimpleNamespace(bot_localpart="bluesky", command_prefix="]"),
         synapse=SimpleNamespace(server_name="example.org"),
         encrypted_media=EncryptedMediaSection(),
     )
@@ -461,3 +464,66 @@ def test_a_copy_nobody_asked_about_is_posted_quietly(bridge) -> None:
     post = _post(bridge)
     _run(_event(bridge, _announce(bridge, post, PLAIN)))
     assert len(bridge.handled) == 1 and bridge.synapse.sent() == []
+
+
+AUTO_KEY = f"user_setting:{OWNER}:auto_decrypt_media"
+
+
+def test_the_always_reaction_sends_and_never_asks_again(bridge) -> None:
+    post = _post(bridge)
+    _run(_held(bridge, post))
+    [prompt] = _prompts(bridge)
+    assert "React with 🔓" in prompt["content"]["body"]
+    _run(_event(bridge, _reaction(bridge, prompt, "🔓", sender="@mallory:example.org")))
+    assert AUTO_KEY not in bridge.app.state.repository.values and bridge.synapse.uploads == 0
+    _run(_event(bridge, _reaction(bridge, prompt, "🔓")))
+    assert bridge.app.state.repository.values[AUTO_KEY] == "true" and bridge.synapse.uploads == 1
+    assert bridge.synapse.sent()[-1]["content"]["body"].startswith("✅ Sent. ")
+    assert "]set auto_decrypt_media off" in bridge.synapse.sent()[-1]["content"]["body"]
+    assert [e["event_id"] for e in bridge.handled] == [post["event_id"]]
+
+
+def test_never_asked_when_the_preference_is_on(bridge) -> None:
+    _listing(bridge, US, NOSTR)
+    bridge.app.state.repository.values[AUTO_KEY] = "true"
+    post = _post(bridge)
+    _run(_held(bridge, post))
+    assert bridge.synapse.sent() == [] and bridge.synapse.uploads == 1
+    assert [e["event_id"] for e in bridge.handled] == [post["event_id"]]
+    # First that a copy is being made (no url), then the copy.
+    working, done = bridge.synapse.sent(event_type=ANNOUNCE_TYPE)
+    assert "url" not in working["content"] and done["content"]["url"].startswith("mxc://")
+
+
+def test_a_failure_is_still_said_when_not_asked(bridge) -> None:
+    bridge.app.state.repository.values[AUTO_KEY] = "true"
+    post = _post(bridge)
+    bridge.synapse.media.clear()
+    _run(_held(bridge, post))
+    assert "Couldn't decrypt" in bridge.synapse.sent()[-1]["content"]["body"] and bridge.handled == []
+
+
+def test_a_later_bridge_waits_for_a_copy_being_made(bridge) -> None:
+    _listing(bridge, AP, US)
+    bridge.app.state.repository.values[AUTO_KEY] = "true"
+    post = _post(bridge)
+    bridge.synapse.store(ROOM, ANNOUNCE_TYPE, {
+        "m.relates_to": {"rel_type": ANNOUNCE_TYPE, "event_id": post["event_id"]},
+        "encrypted_url": "mxc://example.org/encrypted", "info": {}}, AP)
+    _run(_held(bridge, post))
+    assert bridge.synapse.sent() == [] and bridge.synapse.uploads == 0 and bridge.handled == []
+    _run(_event(bridge, _announce(bridge, post, PLAIN)))
+    assert [e["event_id"] for e in bridge.handled] == [post["event_id"]] and bridge.synapse.uploads == 0
+
+
+def test_the_always_reaction_on_a_siblings_prompt_counts_here(bridge) -> None:
+    _listing(bridge, AP, US)
+    post = _post(bridge)
+    question = bridge.synapse.store(ROOM, "m.room.message", {
+        "msgtype": "m.text", "body": "⚠️ this message is encrypted",
+        PROMPT_FIELD: {"prompt_for": post["event_id"]}}, AP)
+    _run(_event(bridge, _reaction(bridge, question, "🔓", sender="@mallory:example.org")))
+    assert bridge.app.state.repository.values == {}
+    _run(_event(bridge, _reaction(bridge, question, "🔓")))
+    assert bridge.app.state.repository.values == {AUTO_KEY: "true"}
+    assert bridge.handled == [] and bridge.synapse.uploads == 0

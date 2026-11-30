@@ -51,9 +51,18 @@ SETTINGS: dict[str, Setting] = {
             "Mention me in notifications",
         ),
         *(Setting(key, True, f"Whether the bot notifies you of {what}.", label) for key, label, what in _NOTIFICATION_KINDS),
+        Setting(
+            "auto_decrypt_media",
+            False,
+            "Send the encrypted files you forward (from an end-to-end encrypted room) without asking first: the "
+            "decrypted copy is made in the background. Off, you're asked about each one.",
+            "Send encrypted files without asking",
+        ),
     )
 }
 NOTIFICATION_KEYS = ("notification_mentions",) + tuple(key for key, _, _ in _NOTIFICATION_KINDS)
+# Those in the widget's Settings > General tab.
+GENERAL_KEYS = ("auto_decrypt_media",)
 
 
 def _parse(raw: str) -> bool:
