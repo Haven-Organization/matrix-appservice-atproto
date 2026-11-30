@@ -133,11 +133,10 @@ async def _apply_profile(
             logger.warning("Could not copy the avatar of %s", identity.did, exc_info=True)
         await _set_ghost_profile(app, ghost, label, avatar_mxc)
         if room_id is not None:
-            bot = _bot(app)
-            await synapse.send_state_event(room_id, _ROOM_NAME_STATE, {"name": label}, as_user_id=bot)
-            await synapse.send_state_event(room_id, _ROOM_TOPIC_STATE, {"topic": description or ""}, as_user_id=bot)
+            await _converge_state(app, room_id, _ROOM_NAME_STATE, "name", label, keep=False)
+            await _converge_state(app, room_id, _ROOM_TOPIC_STATE, "topic", description or "", keep=False)
             if avatar_mxc:
-                await synapse.send_state_event(room_id, _ROOM_AVATAR_STATE, {"url": avatar_mxc}, as_user_id=bot)
+                await _converge_state(app, room_id, _ROOM_AVATAR_STATE, "url", avatar_mxc, keep=False)
     except SynapseError:
         logger.warning("Could not fully apply the profile of %s", identity.did, exc_info=True)
     if config.bridge.msc4503_external_handle in ("profile", "both"):
@@ -229,13 +228,18 @@ def remote_room_history_visibility(app: FastAPI) -> str:
     return "world_readable" if app.state.config.bridge.world_readable_remote_rooms else "shared"
 
 
-async def _converge_state(app: FastAPI, room_id: str, event_type: str, key: str, value: str) -> None:
-    """Set one field of a room's state event if it differs. Best-effort."""
+async def _converge_state(
+    app: FastAPI, room_id: str, event_type: str, key: str, value: str, *, keep: bool = True
+) -> None:
+    """Set one field of a room's state event if it differs (nothing to set
+    counts as empty), keeping its other fields unless told not to (a name
+    or topic may come with a formatted copy, stale once it changes).
+    Best-effort."""
     synapse = app.state.synapse
     try:
         current = await synapse.get_room_state(room_id, event_type, as_user_id=_bot(app)) or {}
-        if current.get(key) != value:
-            await synapse.send_state_event(room_id, event_type, {**current, key: value}, as_user_id=_bot(app))
+        if (current.get(key) or "") != value:
+            await synapse.send_state_event(room_id, event_type, {**(current if keep else {}), key: value}, as_user_id=_bot(app))
     except SynapseError:
         logger.info("Could not set %s in %s", event_type, room_id, exc_info=True)
 
