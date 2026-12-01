@@ -49,3 +49,14 @@ def test_the_files_are_named_after_their_content() -> None:
     html = "<style>\na{}</style><body>\n<script>\n%s</script>\n</body>"
     assert Page(html % "one").js != Page(html % "two").js
     assert Page(html % "one").css == Page(html % "two").css
+
+def test_only_the_pages_own_scripts_run(client) -> None:
+    import base64
+    import hashlib
+
+    page = client.get("/widget")
+    policy = page.headers["content-security-policy"]
+    [inline] = re.findall(r"<script>(.*?)</script>", page.text, re.DOTALL)
+    digest = base64.b64encode(hashlib.sha256(inline.encode()).digest()).decode()
+    assert f"script-src 'self' 'sha256-{digest}';" in policy and "default-src 'none'" in policy
+    assert not re.search(r"\son\w+=", page.text)
