@@ -50,6 +50,8 @@ from bridge.commands import (
     _handle_create_profile,
     _handle_follow,
     _handle_import_follows,
+    import_needs_profile,
+    may_import,
     _handle_unfollow,
     bot_mxid,
     notice,
@@ -220,6 +222,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
             "is_admin": await is_admin(app, user),
             "has_profile": own is not None,
             "has_profile_room": own is not None and bool(own.profile_room_id),
+            "can_import": await may_import(app, user),
             "own_handle": app.state.pds.handle_of(own) if own is not None else None,
             "domain": config.bridge.domain,
             "backfill_default_count": config.atproto.follow_backfill_count,
@@ -296,6 +299,8 @@ async def widget_import(request: Request) -> JSONResponse:
 
     body = await _json(request)
     user = await _room_member(request, body["room_id"])
+    if not await may_import(request.app, user):
+        raise HTTPException(403, import_needs_profile(request.app.state.config))
     url = body.get("url")
     if not isinstance(url, str) or not url.strip():
         raise HTTPException(400, "url is required")
@@ -1129,7 +1134,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   const hints = recall(HINTS_STORAGE_KEY);
   function known() { return ctx || hints; }
   function rememberHints() {
-    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile });
+    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, can_import: ctx.can_import });
   }
   const NAV_ITEMS = [
     { id: "home", label: "Home", icon: "public" },
@@ -1244,7 +1249,15 @@ _PAGE = Page(build_page(r"""<!doctype html>
     return holder.node;
   }
 
+  // Cards drawn before the context came, which says who may import.
+  let drawnEarly = [];
+  function contextKnown() {
+    const early = drawnEarly;
+    drawnEarly = [];
+    if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
+  }
   function renderPostCard(post, onChange, opts) {
+    if (!ctx) drawnEarly.push(onChange);
     if (post.lookup) {
       const lookup = post.lookup;
       post.lookup = null;
@@ -1283,7 +1296,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
       ],
       actions: [post.already_imported
         ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
-        : postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))],
+        : known().can_import
+          ? postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))
+          : postActionLink("Open on Bluesky", post.url)],
     });
   }
 
@@ -2340,6 +2355,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function loadContext() {
     const first = !ctx;
     ctx = await api("/widget/api/context?room_id=" + encodeURIComponent(roomId));
+    contextKnown();
     rememberHints();
     loadIdentityState();
     // Home is drawn already: leave its feed and search box alone.

@@ -743,11 +743,25 @@ async def _handle_following(request: Request, *, sender: str, room_id: str) -> N
     await notice(request, room_id, plain, html_message=f"You follow:<ul>{items}</ul>")
 
 
+async def may_import(app: Any, user: str) -> bool:
+    """Who may import posts, by command or the widget's button: those with
+    a Profile Room."""
+    account = await app.state.repository.get_account_for_user(user)
+    return account is not None and bool(account.profile_room_id)
+
+
+def import_needs_profile(config: Any) -> str:
+    return f'Importing posts needs a profile: run "{config.appservice.command_prefix}create profile" first.'
+
+
 async def _handle_import(request: Request, *, sender: str, room_id: str, argument: str) -> None:
     """Mirror one post by URL, creating its author's room if needed and
     inviting the sender to it -- without following anyone."""
     app = request.app
     config = app.state.config
+    if not await may_import(app, sender):
+        await notice(request, room_id, import_needs_profile(config))
+        return
     reference = argument.split()[0]
     match = _POST_URL_RE.match(reference) or _AT_POST_URI_RE.match(reference)
     if match is None or parse_account_reference(match.group(1)) is None:

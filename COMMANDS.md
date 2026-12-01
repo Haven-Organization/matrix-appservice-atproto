@@ -192,7 +192,7 @@ Following, chat and everyday commands.
 
 **What it does:** Mirrors that one post into its author's Remote User Room, creating the room if needed, and invites you to it, without following the author.
 
-**Who can run it:** Any local user.
+**Who can run it:** Anyone with a Profile Room. The widget's Import button follows the same rule.
 
 ---
 

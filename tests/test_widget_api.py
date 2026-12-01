@@ -360,7 +360,37 @@ def test_profile_and_posts(env):
     assert posts["posts"][0]["content_html"] == "mine"
 
 
+def test_import_needs_a_profile_room(env):
+    body = {"room_id": WIDGET_ROOM, "url": "https://bsky.app/profile/carol.example.org/post/3kpost"}
+
+    def context():
+        return env.client.get("/widget/api/context", params={"room_id": WIDGET_ROOM}, headers=auth()).json()["can_import"]
+
+    assert context() is False
+    add_account(env, profile_room=False)
+    refused = env.client.post("/widget/api/import", json=body, headers=auth())
+    assert refused.status_code == 403 and "create profile" in refused.json()["detail"]
+    assert context() is False and env.calls.imported == []
+
+
+def test_the_import_command_follows_the_same_rule(env, monkeypatch):
+    from bridge import commands
+
+    said = []
+
+    async def notice(request, room_id, text, **kwargs):
+        said.append(text)
+
+    monkeypatch.setattr(commands, "notice", notice)
+    url = "https://bsky.app/profile/carol.example.org/post/3kpost"
+    request = SimpleNamespace(app=env.app)
+    _run(env, commands._handle_import(request, sender=USER, room_id=WIDGET_ROOM, argument=url))
+    assert said == [commands.import_needs_profile(env.config)]
+
+
 def test_import_returns_where_the_post_is(env):
+    add_account(env)
+    assert env.client.get("/widget/api/context", params={"room_id": WIDGET_ROOM}, headers=auth()).json()["can_import"] is True
     response = env.client.post(
         "/widget/api/import", json={"room_id": WIDGET_ROOM, "url": "https://bsky.app/profile/carol.example.org/post/3kpost"},
         headers=auth(),
