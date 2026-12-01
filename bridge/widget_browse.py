@@ -45,6 +45,8 @@ DISCOVER_FEED = "at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/w
 _PAGE_SIZE = 30
 # How long a public answer is shown to others who ask for the same.
 _PUBLIC_SECONDS = 30.0
+# The most posts looked up in Matrix at once.
+_MAX_KNOWN = 200
 _NO_STORE = {"Cache-Control": "no-store"}
 
 _DID_RE = re.compile(r"^did:(plc:[a-z2-7]{24}|web:[A-Za-z0-9.%-]+)$")
@@ -390,16 +392,17 @@ async def browse_timeline(request: Request, feed: str = "discover", cursor: str 
 
 
 @router.get("/widget/api/browse/search")
-async def browse_search(request: Request, q: str, cursor: str = "") -> JSONResponse:
+async def browse_search(request: Request, q: str, cursor: str = "", accounts_too: bool = True) -> JSONResponse:
     """Accounts matching ``q`` (public), and posts matching it (asked as
-    the user, so only with a Bluesky identity here)."""
+    the user, so only with a Bluesky identity here). ``accounts_too``: not
+    for a page that found the accounts itself."""
     user = _session_user(request)
     q = q.strip()
     if not q:
         raise HTTPException(400, "Type something to search for.")
     own = await _own_account(request, user)
     accounts: list[dict[str, Any]] = []
-    if not cursor:
+    if not cursor and accounts_too:
         data = await public_get(request, "app.bsky.actor.searchActors", {"q": q, "limit": 8})
         accounts = [_author(view) for view in (data or {}).get("actors") or [] if isinstance(view, dict)]
     posts: list[dict[str, Any]] = []
@@ -474,17 +477,26 @@ def _bio_html(text: str) -> str:
     return "".join(out).replace("\n", "<br>")
 
 
+async def _relation(request: Request, did: str, own: Account | None) -> dict[str, Any]:
+    """How the account ``did`` relates to this server and to the user."""
+    repository = request.app.state.repository
+    local = await repository.get_account(did)
+    remote = await repository.get_remote_account(did)
+    return {
+        "is_local": local is not None,
+        "is_self": own is not None and own.did == did,
+        "is_following": own is not None and await repository.get_follow_rkey(own.did, did) is not None,
+        "is_blocked": own is not None and await _block_rkey(request, own, did) is not None,
+        "room_id": local.profile_room_id if local is not None else (remote.room_id if remote is not None else None),
+    }
+
+
 async def profile_view(request: Request, actor: str, own: Account | None) -> dict[str, Any]:
     """A profile as the page shows it; raises 404 if it can't be read."""
     data = await public_get(request, "app.bsky.actor.getProfile", {"actor": actor})
     if not data or not isinstance(data.get("did"), str):
         raise HTTPException(404, "Couldn't find that account.")
-    repository = request.app.state.repository
-    did = data["did"]
     author = _author(data)
-    local = await repository.get_account(did)
-    remote = await repository.get_remote_account(did)
-    room_id = local.profile_room_id if local is not None else (remote.room_id if remote is not None else None)
     return {
         **author,
         "bio_html": _bio_html(str(data.get("description") or "")),
@@ -492,13 +504,40 @@ async def profile_view(request: Request, actor: str, own: Account | None) -> dic
         "followers_count": int(data.get("followersCount") or 0),
         "follows_count": int(data.get("followsCount") or 0),
         "posts_count": int(data.get("postsCount") or 0),
-        "url": f"https://bsky.app/profile/{author['handle'] or did}",
-        "is_local": local is not None,
-        "is_self": own is not None and own.did == did,
-        "is_following": own is not None and await repository.get_follow_rkey(own.did, did) is not None,
-        "is_blocked": own is not None and await _block_rkey(request, own, did) is not None,
-        "room_id": room_id,
+        "url": f"https://bsky.app/profile/{author['handle'] or data['did']}",
+        **await _relation(request, data["did"], own),
     }
+
+
+# What the page can't know of what it loads from Bluesky itself
+# (widget_direct.js).
+
+
+@router.get("/widget/api/known/account")
+async def known_account(request: Request, did: str) -> JSONResponse:
+    user = _session_user(request)
+    if not _DID_RE.match(did):
+        raise HTTPException(400, "That isn't a DID.")
+    return JSONResponse(await _relation(request, did, await _own_account(request, user)), headers=_NO_STORE)
+
+
+@router.post("/widget/api/known/posts")
+async def known_posts(request: Request) -> JSONResponse:
+    """Which of the posts ``uris`` are in Matrix, and where."""
+    _session_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    uris = body.get("uris") if isinstance(body, dict) else None
+    if not isinstance(uris, list) or len(uris) > _MAX_KNOWN or not all(isinstance(u, str) for u in uris):
+        raise HTTPException(400, "uris must be a list of posts.")
+    known = {}
+    for uri in dict.fromkeys(uris):
+        found = await locate_post_by_uri(request.app, uri)
+        if found is not None:
+            known[uri] = {"room_id": found.room_id, "event_id": found.event_id}
+    return JSONResponse({"known": known}, headers=_NO_STORE)
 
 
 @router.get("/widget/api/browse/profile")

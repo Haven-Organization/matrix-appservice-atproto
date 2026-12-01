@@ -538,3 +538,43 @@ def test_browsing_is_limited_and_fetched_once(env) -> None:
     assert [a.status_code for a in answers] == [200, 200, 200, 429]
     assert [method for method, _ in env.calls.public] == ["app.bsky.feed.getFeed"]
     assert env.client.get("/widget/api/following", headers=headers).status_code == 200
+
+
+# -- what the page asks about posts and accounts it loaded itself -----------------------------
+
+
+def _headers(user=ADMIN):
+    return {"Authorization": "Bearer " + widget._new_session(user)}
+
+
+def test_known_posts(env, monkeypatch) -> None:
+    async def located(app, uri):
+        return PostRef(uri, "cid", REMOTE_ROOM, "$there", "@at_x:example.org", uri, "cid") if uri == POST_URI else None
+
+    monkeypatch.setattr(browse, "locate_post_by_uri", located)
+    answer = env.client.post("/widget/api/known/posts", json={"uris": [POST_URI, REPLY_URI, POST_URI]}, headers=_headers())
+    assert answer.json() == {"known": {POST_URI: {"room_id": REMOTE_ROOM, "event_id": "$there"}}}
+    assert env.calls.public == []
+    for bad in ({}, {"uris": "x"}, {"uris": [1]}, {"uris": ["x"] * 201}, []):
+        assert env.client.post("/widget/api/known/posts", json=bad, headers=_headers()).status_code == 400
+    assert env.client.post("/widget/api/known/posts", json={"uris": []}).status_code == 401
+
+
+def test_known_account_matches_the_whole_profile(env) -> None:
+    whole = env.client.get("/widget/api/browse/profile", params={"actor": REMOTE_DID}, headers=_headers()).json()
+    env.calls.public.clear()
+    known = env.client.get("/widget/api/known/account", params={"did": REMOTE_DID}, headers=_headers()).json()
+    assert known == {key: whole[key] for key in known} and "is_following" in known
+    assert env.calls.public == []
+    assert env.client.get("/widget/api/known/account", params={"did": "nope"}, headers=_headers()).status_code == 400
+    assert env.client.get("/widget/api/known/account", params={"did": REMOTE_DID}).status_code == 401
+
+
+def test_search_leaves_out_accounts_the_page_found(env) -> None:
+    answer = env.client.get("/widget/api/browse/search", params={"q": "cat", "accounts_too": "false"}, headers=_headers())
+    assert answer.json()["accounts"] == [] and env.calls.public == []
+
+
+def test_the_page_can_ask_bluesky_itself(env) -> None:
+    page = _page_text(env.client)
+    assert "/*DIRECT_JS*/" not in page and "https://public.api.bsky.app" in page

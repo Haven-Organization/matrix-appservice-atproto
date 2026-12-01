@@ -69,6 +69,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _HLS_VERSION = "1.7.4"
+_DIRECT_FILE = Path(__file__).parent / "widget_direct.js"
 _HLS_FILE = Path(__file__).parent / "widget_vendor" / f"hls-{_HLS_VERSION}.min.js"
 
 # -- sessions -----------------------------------------------------------------
@@ -884,6 +885,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
 /*UI_JS*/
 
+/*DIRECT_JS*/
+
   const NAVIGATE_CAPABILITY = "org.matrix.msc2931.navigate";
   let reqCounter = 0;
   const pending = {};
@@ -1022,6 +1025,83 @@ _PAGE = Page(build_page(r"""<!doctype html>
       try { return JSON.stringify(detail); } catch (e) {}
     }
     return "Request failed (" + status + ")";
+  }
+
+  // -- where posts come from: Bluesky itself if the user allows it, or else the bridge --
+
+  const SOURCES = ["public.api.bsky.app"];
+  const permission = sourcePermission("bluesky-bridge-sources", "Load posts straight from Bluesky?",
+    "Posts, threads and profiles come from the server below. Loaded straight from there, it sees your IP address, as Bluesky's media servers already do for pictures and videos. Otherwise this bridge's server loads them for you.",
+    "Use this server");
+
+  // The bridge is asked if the user would rather, or Bluesky couldn't be.
+  async function fromBluesky(load, viaBridge) {
+    if (!await permission.ask(SOURCES)) return viaBridge();
+    try { return await load(); } catch (e) { return viaBridge(); }
+  }
+
+  // Which of posts are in Matrix isn't waited for: each card is told
+  // (renderPostCard) if its post turns out to be.
+  function lookUpInMatrix(posts) {
+    if (!posts.length) return;
+    const answer = api("/widget/api/known/posts", { method: "POST", body: { uris: posts.map((p) => p.uri) } })
+      .then((data) => data.known, () => ({}));
+    posts.forEach((post) => {
+      post.lookup = answer.then((known) => {
+        const found = known[post.uri];
+        if (found) Object.assign(post, { already_imported: true, matrix_room_id: found.room_id, matrix_event_id: found.event_id });
+        return !!found;
+      });
+    });
+  }
+  function loadTimeline(feed, cursor) {
+    const viaBridge = () => api("/widget/api/browse/timeline?feed=" + encodeURIComponent(feed) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+    if (feed === "following") return viaBridge(); // asked as the user
+    return fromBluesky(async () => {
+      const data = await direct.timeline(feed, cursor);
+      lookUpInMatrix(data.posts);
+      return data;
+    }, viaBridge);
+  }
+  function loadThread(uri) {
+    return fromBluesky(async () => {
+      const data = await direct.thread(uri);
+      lookUpInMatrix(data.ancestors.concat([data.post], data.replies, data.replies.map((r) => r.op_reply)).filter(Boolean));
+      return data;
+    }, () => api("/widget/api/browse/thread?uri=" + encodeURIComponent(uri)));
+  }
+  function loadProfilePosts(actor, cursor) {
+    return fromBluesky(async () => {
+      const data = await direct.profilePosts(actor, cursor);
+      lookUpInMatrix(data.posts);
+      return data;
+    }, () => api("/widget/api/browse/profile/posts?actor=" + encodeURIComponent(actor) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")));
+  }
+  function loadProfile(actor) {
+    return fromBluesky(async () => {
+      const profile = await direct.profile(actor.trim().replace(/^@/, ""));
+      return Object.assign(profile, await api("/widget/api/known/account?did=" + encodeURIComponent(profile.did)));
+    }, () => api("/widget/api/browse/profile?actor=" + encodeURIComponent(actor)));
+  }
+  function loadSearch(q) {
+    const viaBridge = (accountsToo) => api("/widget/api/browse/search?q=" + encodeURIComponent(q) + (accountsToo ? "" : "&accounts_too=false"));
+    return fromBluesky(async () => {
+      const none = { posts: [], posts_need_profile: true };
+      const [accounts, found] = await Promise.all([direct.accounts(q), known().has_profile ? viaBridge(false) : none]);
+      return Object.assign({}, found, { accounts: accounts });
+    }, () => viaBridge(true));
+  }
+  function loadFeedCatalog() {
+    return fromBluesky(async () => ({
+      builtin: [
+        { id: "following", label: "Following", available: known().has_profile !== false },
+        { id: "discover", label: "Discover", available: true },
+      ],
+      suggested: await direct.suggestedFeeds(),
+    }), () => api("/widget/api/browse/feeds"));
+  }
+  function loadFeedInfo(reference) {
+    return fromBluesky(() => direct.feedInfo(reference), () => api("/widget/api/browse/feed_info?feed=" + encodeURIComponent(reference)));
   }
 
   async function doAction(path, body, busyBtn) {
@@ -1165,6 +1245,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderPostCard(post, onChange, opts) {
+    if (post.lookup) {
+      const lookup = post.lookup;
+      post.lookup = null;
+      lookup.then((found) => { if (found) onChange(); });
+    }
     const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name || post.reply_hint_handle;
@@ -1317,7 +1402,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       error.hide();
       preview.innerHTML = "";
       if (btn) btn.disabled = true;
-      api("/widget/api/browse/feed_info?feed=" + encodeURIComponent(value))
+      loadFeedInfo(value)
         .then((feed) => {
           preview.appendChild(el("div", { class: "list-item" }, [
             avatarEl(feed.avatar_url, feed.display_name),
@@ -1376,7 +1461,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const feedSelect = dropdown(feedOptions(state.feed, switchToFeed), state.feed, switchToFeed, "Feed");
     refreshHomeMenu = () => feedSelect.setOptions(feedOptions(state.feed, switchToFeed));
     if (!feedCatalog) {
-      api("/widget/api/browse/feeds").then((data) => { feedCatalog = data; feedSelect.setOptions(feedOptions(state.feed, switchToFeed)); }).catch(() => {});
+      loadFeedCatalog().then((data) => { feedCatalog = data; feedSelect.setOptions(feedOptions(state.feed, switchToFeed)); }).catch(() => {});
     }
 
     async function runSearch() {
@@ -1394,7 +1479,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       }
       searchResults.appendChild(el("div", { class: "muted", text: "Searching…" }));
       try {
-        const data = await api("/widget/api/browse/search?q=" + encodeURIComponent(q));
+        const data = await loadSearch(q);
         searchResults.innerHTML = "";
         if (data.accounts.length) {
           searchResults.appendChild(el("h2", { text: "Accounts" }));
@@ -1450,7 +1535,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading && !sessionId) nodes.push(connectingNode());
+      if (state.loading && !sessionId && (state.feed === "following" || permission.choice(SOURCES) !== true)) nodes.push(connectingNode());
       else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
@@ -1464,10 +1549,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       state.loading = true;
       renderFeedList();
       try {
-        const data = await loadPage(() => api(
-          "/widget/api/browse/timeline?feed=" + encodeURIComponent(state.feed) +
-          (state.cursor ? "&cursor=" + encodeURIComponent(state.cursor) : "")
-        ));
+        const data = await loadPage(() => loadTimeline(state.feed, state.cursor));
         state.needsProfile = !!data.needs_profile;
         state.cursor = data.cursor || "";
         state.done = !data.cursor;
@@ -1517,7 +1599,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       if (loading || done || (failure && !retry)) return;
       loading = true;
       if (failure) { failure.remove(); failure = null; }
-      loadPage(() => api("/widget/api/browse/profile/posts?actor=" + encodeURIComponent(actor) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")))
+      loadPage(() => loadProfilePosts(actor, cursor))
         .then((data) => {
           if (!data.posts.length && !cursor) feed.appendChild(el("div", { class: "muted", text: "No posts yet." }));
           data.posts.forEach((post) => feed.appendChild(renderLiveCard(post)));
@@ -1723,7 +1805,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       renderProfilePostFeed(content, p.did);
     }
     function refresh() {
-      return api("/widget/api/browse/profile?actor=" + encodeURIComponent(view.actor)).then((p) => { renderAccount(p); return p; });
+      return loadProfile(view.actor).then((p) => { renderAccount(p); return p; });
     }
     refresh().catch((e) => {
       content.innerHTML = "";
@@ -1739,7 +1821,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     page.appendChild(content);
     app.appendChild(page);
 
-    api("/widget/api/browse/thread?uri=" + encodeURIComponent(view.uri)).then((data) => {
+    loadThread(view.uri).then((data) => {
       content.innerHTML = "";
       if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
       content.appendChild(threadLayout(
@@ -1876,8 +1958,17 @@ _PAGE = Page(build_page(r"""<!doctype html>
     load();
   }
 
+  function renderSourcesCard(app) {
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Where posts come from" }),
+      toggleRow("Load straight from Bluesky", "Faster, and Bluesky's public API sees your IP address. Off, this bridge's server loads posts for you.",
+        permission.choice(SOURCES) === true, (on) => permission.choose(SOURCES, on)),
+    ]));
+  }
+
   function renderGeneralSettings(app) {
     renderThisRoomSection(app);
+    renderSourcesCard(app);
     if (!ctx.has_profile) { renderGetStartedCard(app); return; }
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
@@ -2325,4 +2416,4 @@ _PAGE = Page(build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""").replace("/*HLS_VERSION*/", _HLS_VERSION))
+""").replace("/*DIRECT_JS*/", _DIRECT_FILE.read_text(encoding="utf-8")).replace("/*HLS_VERSION*/", _HLS_VERSION))
