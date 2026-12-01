@@ -82,7 +82,7 @@ async def authed_get(request: Request, account: Account, method: str, params: di
         method=method,
     )
     try:
-        response = await request.app.state.http_client.get(
+        response = await request.app.state.service_client.get(
             f"{config.atproto.appview_url}/xrpc/{method}", params=params, headers={"Authorization": f"Bearer {token}"}
         )
     except Exception as exc:  # network trouble

@@ -46,6 +46,7 @@ from bridge.room_widget import add_missing_widgets
 from bridge.widget import router as widget_router
 from bridge.widget_browse import router as widget_browse_router
 from bridge.repository import BridgeRepository
+from bridge.safe_network import public_client
 from bridge.storage import open_repository
 from bridge.synapse_client import SynapseClient, SynapseError
 
@@ -217,11 +218,13 @@ def create_app(
         app.state.config = await effective_config(config, app.state.repository)
         effective = app.state.config
 
-        http_client = httpx.AsyncClient(timeout=15.0)
-        app.state.http_client = http_client
+        # One for addresses chosen by strangers, one for the services this
+        # bridge is configured to use (which may be on its own network).
+        app.state.http_client = public_client()
+        app.state.service_client = httpx.AsyncClient(timeout=15.0)
 
         app.state.handle_policy = build_handle_policy(effective)
-        app.state.handle_prober = build_handle_prober(http_client, effective)
+        app.state.handle_prober = build_handle_prober(app.state.service_client, effective)
 
         app.state.synapse = synapse or SynapseClient(
             config.synapse.base_url, as_token=config.appservice.as_token, admin_token=config.synapse.admin_token
@@ -238,7 +241,7 @@ def create_app(
             sources=app.state.record_sources,
             handle_policy=app.state.handle_policy,
             handle_prober=app.state.handle_prober,
-            http_client=http_client,
+            http_client=app.state.service_client,
             server_name=config.synapse.server_name,
             public_base_url=config.bridge.public_base_url,
             plc_directory=config.atproto.plc_directory,
@@ -291,7 +294,8 @@ def create_app(
                         await task
                     except asyncio.CancelledError:
                         pass
-            await http_client.aclose()
+            await app.state.http_client.aclose()
+            await app.state.service_client.aclose()
             await app.state.synapse.aclose()
             if owns_repository:
                 await app.state.repository.close()

@@ -111,7 +111,7 @@ async def fetch_notifications(app: FastAPI, account: Account) -> list[dict[str, 
         method=_LIST_METHOD,
     )
     try:
-        response = await app.state.http_client.get(
+        response = await app.state.service_client.get(
             f"{config.atproto.appview_url}/xrpc/{_LIST_METHOD}",
             params={"limit": 50},
             headers={"Authorization": f"Bearer {token}"},

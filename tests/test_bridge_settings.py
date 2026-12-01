@@ -213,7 +213,7 @@ def test_refresh_reapplies_startup_captures(tmp_path, monkeypatch):
 
     async def scenario():
         app = SimpleNamespace(state=SimpleNamespace(
-            base_config=config, config=config, repository=repository, pds=FakePds(), http_client=None,
+            base_config=config, config=config, repository=repository, pds=FakePds(), service_client=None,
             synapse=None, background_tasks=set(),
         ))
         await apply_override(repository, "appservice.bot_display_name", "Bluesky Bridge")

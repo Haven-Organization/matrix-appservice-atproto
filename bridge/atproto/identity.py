@@ -4,21 +4,23 @@ Everything fetched here is at an address chosen by a stranger (a handle is
 a hostname; a DID document names an arbitrary PDS URL), so every request
 goes through ``fetch_public``, which refuses anything but HTTPS to a
 publicly routable address -- otherwise following an account would be a way
-to make the bridge call into the local network.
+to make the bridge call into the local network. It is given the client from
+``bridge.safe_network``, which checks the address it connects to as well.
 """
 
 from __future__ import annotations
 
-import asyncio
 import ipaddress
 import json
 import re
-import socket
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+import httpcore
 import httpx
+
+from bridge.safe_network import is_public, resolve
 
 _HANDLE_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _DID_RE = re.compile(r"^did:(plc:[a-z2-7]{24}|web:[A-Za-z0-9.%-]+)$")
@@ -48,10 +50,9 @@ async def _is_public_host(hostname: str) -> bool:
     except ValueError:
         pass
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
-    except OSError:
+        return any(is_public(address) for address in await resolve(hostname, 443))
+    except httpcore.ConnectError:
         return False
-    return bool(infos) and all(ipaddress.ip_address(info[4][0]).is_global for info in infos)
 
 
 @dataclass(frozen=True)

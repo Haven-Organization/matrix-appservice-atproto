@@ -79,9 +79,9 @@ async def chat_call(
     headers = {"Authorization": f"Bearer {token}"}
     try:
         if body is not None:
-            response = await app.state.http_client.post(url, json=body, headers=headers)
+            response = await app.state.service_client.post(url, json=body, headers=headers)
         else:
-            response = await app.state.http_client.get(url, params=params, headers=headers)
+            response = await app.state.service_client.get(url, params=params, headers=headers)
         data = response.json() if response.content else {}
     except Exception as exc:  # network trouble or a malformed body
         raise ChatError("Bluesky's chat service couldn't be reached.") from exc

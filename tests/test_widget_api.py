@@ -171,7 +171,7 @@ def env(tmp_path, monkeypatch):
     app.state.synapse = synapse
     app.state.handle_policy = policy
     app.state.handle_prober = None
-    app.state.http_client = None
+    app.state.http_client = app.state.service_client = None
     app.state.background_tasks = set()
     app.state.pds = SimpleNamespace(handle_of=lambda account: policy.handle_for_label(account.label),
                                     update_settings=lambda **kwargs: None)

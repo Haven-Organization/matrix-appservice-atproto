@@ -457,7 +457,7 @@ async def reapply_settings(app: FastAPI, previous: BridgeConfig) -> None:
     changed = changed_keys(previous, config)
     if changed & _HANDLE_KEYS:
         app.state.handle_policy = build_handle_policy(config)
-        app.state.handle_prober = build_handle_prober(app.state.http_client, config)
+        app.state.handle_prober = build_handle_prober(app.state.service_client, config)
         app.state.pds.update_settings(
             handle_policy=app.state.handle_policy, handle_prober=app.state.handle_prober, relays=config.atproto.relays
         )
