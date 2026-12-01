@@ -62,7 +62,7 @@ from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space
 from bridge.synapse_client import SynapseError
 from bridge.widget_limits import limit
-from bridge.widget_ui import build_page, font_response
+from bridge.widget_ui import Page, build_page, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -837,12 +837,16 @@ async def widget_hls(request: Request) -> Response:
 
 @router.get("/widget")
 async def widget_page() -> HTMLResponse:
-    # no-store: otherwise a client's webview may keep showing an old
-    # version of the page after the bridge is updated.
-    return HTMLResponse(_WIDGET_HTML, headers={"Cache-Control": "no-store, must-revalidate"})
+    return _PAGE.response()
 
 
-_WIDGET_HTML = build_page(r"""<!doctype html>
+@router.get("/widget/page/{name}")
+async def widget_file(request: Request, name: str) -> Response:
+    """The page's styles and script."""
+    return _PAGE.file_response(request, name)
+
+
+_PAGE = Page(build_page(r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -2321,4 +2325,4 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""").replace("/*HLS_VERSION*/", _HLS_VERSION)
+""").replace("/*HLS_VERSION*/", _HLS_VERSION))

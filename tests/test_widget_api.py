@@ -211,13 +211,19 @@ def _run(env, coroutine):
 # -- the page ------------------------------------------------------------------------------
 
 
+def _page_text(client):
+    """The page with its styles and script."""
+    files = [client.get(f"/widget/page/{name}").text for name in (widget._PAGE.css, widget._PAGE.js)]
+    return "".join([client.get("/widget").text, *files])
+
+
 def test_page_is_served_uncached(env):
     response = env.client.get("/widget")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store, must-revalidate"
     for marker in ('id="shell"', 'id="sidebar"', "Receive Invite", "Receive an invite to the backstage space?", "#1083fe",
                    "bluesky-bridge-browse-feeds", "bluesky-bridge-browse-feed\""):
-        assert marker in response.text
+        assert marker in _page_text(env.client)
 
 
 def test_api_needs_a_session(env):
@@ -226,7 +232,7 @@ def test_api_needs_a_session(env):
 
 
 def test_video_player_is_served(env):
-    page = env.client.get("/widget").text
+    page = _page_text(env.client)
     assert f"/widget/hls.js?v={widget._HLS_VERSION}" in page and "/*HLS_VERSION*/" not in page
     response = env.client.get("/widget/hls.js")
     assert response.status_code == 200
