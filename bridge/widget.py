@@ -1232,6 +1232,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
   }
 
   let homeState = null;
+  let refreshHome = null; // redraws the Home feed on screen
   let feedCatalog = null;
 
   // -- feed picker: the built-in feeds, suggested feeds, and the user's own
@@ -1342,17 +1343,15 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
   }
 
   function renderHomeTimeline(app) {
-    if (!homeState) {
-      homeState = { feed: loadFeedChoice(), cursor: "", posts: [], loading: false, done: false, needsProfile: false, scrollY: 0 };
-    }
+    const newState = (feed) => ({ feed: feed, cursor: "", posts: [], loading: false, done: false, failed: null, needsProfile: false, scrollY: 0 });
+    if (!homeState) homeState = newState(loadFeedChoice());
     const state = homeState;
 
     const search = searchField("Search accounts and posts, or paste a bsky.app link", () => runSearch());
     const searchInput = search.input;
     const searchResults = el("div");
     function switchToFeed(f) {
-      state.feed = f;
-      state.posts = []; state.cursor = ""; state.done = false; state.needsProfile = false; state.scrollY = 0;
+      homeState = newState(f); // a page of the old feed still loading goes nowhere
       saveFeedChoice(f);
       render();
     }
@@ -1414,32 +1413,41 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     const sentinel = el("div");
     app.appendChild(sentinel);
 
-    function renderFeedList() {
-      feed.innerHTML = "";
+    const cards = new Map();
+    function feedNodes() {
+      const nodes = [];
       if (state.needsProfile) {
-        feed.appendChild(el("div", { class: "placeholder" }, [
+        nodes.push(el("div", { class: "placeholder" }, [
           el("div", { class: "sub", text: "The Following feed needs a Bluesky identity here." }),
           primaryButton("Get one in Settings", () => { currentTab = "settings"; render(); }),
         ]));
-        return;
+        return nodes;
       }
-      if (!state.posts.length && !state.loading) {
-        feed.appendChild(el("div", { class: "placeholder", text: "Nothing to show yet." }));
-        return;
+      if (!state.posts.length && !state.loading && !state.failed) {
+        nodes.push(el("div", { class: "placeholder", text: "Nothing to show yet." }));
+        return nodes;
       }
-      state.posts.forEach((p) => feed.appendChild(renderPostCard(p, renderFeedList)));
-      if (state.loading) { for (let i = 0; i < 3; i++) feed.appendChild(skeletonCard()); }
+      state.posts.forEach((p) => {
+        if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
+        nodes.push(cards.get(p));
+      });
+      if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
+      else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
+      return nodes;
     }
+    function renderFeedList() { syncChildren(feed, feedNodes()); }
+    refreshHome = renderFeedList;
+    function retryLoad() { state.failed = null; loadMore(); }
 
     async function loadMore() {
-      if (state.loading || state.done) return;
+      if (state.loading || state.done || state.failed) return;
       state.loading = true;
       renderFeedList();
       try {
-        const data = await api(
+        const data = await loadPage(() => api(
           "/widget/api/browse/timeline?feed=" + encodeURIComponent(state.feed) +
           (state.cursor ? "&cursor=" + encodeURIComponent(state.cursor) : "")
-        );
+        ));
         state.needsProfile = !!data.needs_profile;
         state.cursor = data.cursor || "";
         state.done = !data.cursor;
@@ -1450,11 +1458,10 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
           return true;
         }));
       } catch (e) {
-        state.done = true;
-        toast(e.message, false);
+        state.failed = e.message || "Couldn't load posts.";
       } finally {
         state.loading = false;
-        renderFeedList();
+        if (state === homeState) refreshHome();
       }
     }
 
@@ -1485,18 +1492,22 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     const feed = el("div", { class: "feed" });
     const sentinel = el("div");
     page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
-    let cursor = "", loading = false, done = false;
-    function loadMorePosts() {
-      if (loading || done) return;
+    let cursor = "", loading = false, done = false, failure = null;
+    function loadMorePosts(retry) {
+      if (loading || done || (failure && !retry)) return;
       loading = true;
-      api("/widget/api/browse/profile/posts?actor=" + encodeURIComponent(actor) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""))
+      if (failure) { failure.remove(); failure = null; }
+      loadPage(() => api("/widget/api/browse/profile/posts?actor=" + encodeURIComponent(actor) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")))
         .then((data) => {
           if (!data.posts.length && !cursor) feed.appendChild(el("div", { class: "muted", text: "No posts yet." }));
           data.posts.forEach((post) => feed.appendChild(renderLiveCard(post)));
           cursor = data.cursor || "";
           done = !cursor;
         })
-        .catch(() => { done = true; })
+        .catch((e) => {
+          failure = loadFailed(e.message, () => loadMorePosts(true));
+          feed.appendChild(failure);
+        })
         .finally(() => { loading = false; });
     }
     loadMorePosts();
