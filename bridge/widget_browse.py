@@ -34,6 +34,7 @@ from bridge.post_lookup import locate_post_by_uri
 from bridge.post_mirroring import render_text
 from bridge.repository import Account
 from bridge.widget import _session_user
+from bridge.widget_limits import shared_cache
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,8 @@ router = APIRouter()
 PUBLIC_APPVIEW = "https://public.api.bsky.app"
 DISCOVER_FEED = "at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot"
 _PAGE_SIZE = 30
+# How long a public answer is shown to others who ask for the same.
+_PUBLIC_SECONDS = 30.0
 _NO_STORE = {"Cache-Control": "no-store"}
 
 _DID_RE = re.compile(r"^did:(plc:[a-z2-7]{24}|web:[A-Za-z0-9.%-]+)$")
@@ -60,11 +63,18 @@ _suggested_cache: dict[str, Any] = {"at": 0.0, "feeds": []}
 
 
 async def public_get(request: Request, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
-    """``method`` on the public AppView; ``None`` if it didn't answer 200."""
-    response = await fetch_public(
-        request.app.state.http_client, f"{PUBLIC_APPVIEW}/xrpc/{method}", params=params, max_bytes=5_000_000
-    )
-    return response.json() if response is not None else None
+    """``method`` on the public AppView; ``None`` if it didn't answer 200.
+    Everyone sees the same, so it is fetched once for all of them, except
+    for profiles, which people look at to see their own change."""
+    async def ask() -> dict[str, Any] | None:
+        response = await fetch_public(
+            request.app.state.http_client, f"{PUBLIC_APPVIEW}/xrpc/{method}", params=params, max_bytes=5_000_000
+        )
+        return response.json() if response is not None else None
+
+    if method == "app.bsky.actor.getProfile":
+        return await ask()
+    return await shared_cache(request, "appview", _PUBLIC_SECONDS).get((method, *sorted(params.items())), ask)
 
 
 def _can_sign(account: Account | None) -> bool:

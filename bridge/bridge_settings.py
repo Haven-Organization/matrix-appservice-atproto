@@ -275,6 +275,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.world_readable_remote_rooms", "bridge", "world_readable_remote_rooms", "World-readable remote rooms", "Let Remote User Rooms be previewed without joining. Existing rooms are updated right away."),
         _bool_field("bridge.accept_federated_knocks", "bridge", "accept_federated_knocks", "Accept federated knocks", "Let in knocks from users on other homeservers too, not just this one."),
         _bool_field("bridge.backstage_space_enabled", "bridge", "backstage_space_enabled", "Backstage space", "Keep one hidden space every ghost joins once, so ghosts can join bridge rooms without an invite each time."),
+        _int_field("bridge.widget_requests_per_minute", "bridge", "widget_requests_per_minute", "Widget requests per minute", "How many feed pages, searches and threads one user's widget may ask for each minute. 0: no limit.", minimum=0),
         # -- synapse: config.yaml only --
         _str_field("synapse.base_url", "synapse", "base_url", "Homeserver URL", "The homeserver's Client-Server API URL as the bridge reaches it. Set once at deployment.", editable=False),
         _str_field("synapse.server_name", "synapse", "server_name", "Server name", "The homeserver's server_name. Set once at deployment.", editable=False),

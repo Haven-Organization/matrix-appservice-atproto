@@ -128,6 +128,9 @@ class BridgeSection:
     # members join ghost rooms without an invite (one membership event
     # instead of two). See bridge.backstage_space. Off by default.
     backstage_space_enabled: bool = False
+    # How many feed pages, searches, threads and the like one user's widget
+    # may ask for each minute. 0: no limit.
+    widget_requests_per_minute: int = 120
     # Let bridge admins change settings from the widget's Admin page, stored
     # in the database over what this file says. Always read from this file;
     # false ignores every stored change (without deleting it).
@@ -426,6 +429,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         world_readable_remote_rooms=bool(bridge_raw.get("world_readable_remote_rooms", False)),
         accept_federated_knocks=bool(bridge_raw.get("accept_federated_knocks", False)),
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
+        widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
         allow_db_setting_overrides=bool(bridge_raw.get("allow_db_setting_overrides", True)),
     )
 

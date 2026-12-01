@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -519,3 +520,15 @@ def test_admin_settings_kill_switch(env):
     for path in ("/widget/api/admin/settings/bridge.chat_rooms_as_dms", "/widget/api/admin/settings/bridge.chat_rooms_as_dms/reset"):
         assert env.client.post(path, json={"value": False}, headers=auth(ADMIN)).status_code == 400
     assert _run(env, env.repository.get_value(KEY_PREFIX + "bridge.chat_rooms_as_dms")) == "true"  # kept, not deleted
+
+
+def test_browsing_is_limited_and_fetched_once(env) -> None:
+    bridge = replace(env.config.bridge, widget_requests_per_minute=3)
+    env.app.state.config = replace(env.config, bridge=bridge)
+    headers = {"Authorization": "Bearer " + widget._new_session(ADMIN)}
+    answers = [
+        env.client.get("/widget/api/browse/timeline", params={"feed": "discover"}, headers=headers) for _ in range(4)
+    ]
+    assert [a.status_code for a in answers] == [200, 200, 200, 429]
+    assert [method for method, _ in env.calls.public] == ["app.bsky.feed.getFeed"]
+    assert env.client.get("/widget/api/following", headers=headers).status_code == 200

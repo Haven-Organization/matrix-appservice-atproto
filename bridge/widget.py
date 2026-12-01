@@ -61,6 +61,7 @@ from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space
 from bridge.synapse_client import SynapseError
+from bridge.widget_limits import limit
 from bridge.widget_ui import build_page, font_response
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ def _session_user(request: Request) -> str:
     if entry is None or time.monotonic() > entry[1]:
         _sessions.pop(session_id, None)
         raise HTTPException(401, "Session expired -- reload the widget.")
+    limit(request, entry[0])
     return entry[0]
 
 

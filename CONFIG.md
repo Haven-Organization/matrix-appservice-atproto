@@ -137,6 +137,12 @@ Also let in knocks from users on other homeservers. Off, such a knock is left fo
 
 Keep one hidden "backstage" space that every ghost joins once, and give the rooms ghosts are brought into (Remote User Rooms, and Profile Rooms when a ghost replies in one) a `restricted`/`knock_restricted` join rule that allows that space's members in. A ghost then joins with one membership event instead of an invite plus a join. New Remote User Rooms are created that way; other rooms convert the first time a ghost needs in, keeping any rule already there and never touching a `public` room. A room whose join rule the bridge isn't allowed to change keeps using invites. Chat and notifications rooms are never changed. `adhoc_backfill_backstage_space.py` converts existing rooms up front. The space's room ID is kept in the bot's account data.
 
+#### `bridge.widget_requests_per_minute`
+
+**Default:** `120`
+
+Every feed page, search, thread and profile shown in the widget is fetched by the bridge. This is how many of those, plus imports, follows and backfills, one user's widget may ask for each minute. Past it the widget says to wait a minute. `0` means no limit.
+
 ### Chat rooms
 
 #### `bridge.chat_rooms_as_dms`
