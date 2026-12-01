@@ -388,6 +388,14 @@ def test_the_import_command_follows_the_same_rule(env, monkeypatch):
     assert said == [commands.import_needs_profile(env.config)]
 
 
+def test_actions_are_only_for_this_homeservers_users(env):
+    outsider = auth("@eve:elsewhere.example")
+    for path in ("create_profile", "follow", "import", "link_profile"):
+        assert env.client.post(f"/widget/api/{path}", json={"room_id": WIDGET_ROOM}, headers=outsider).status_code == 403
+    assert env.client.post("/widget/api/known/posts", json={"uris": []}, headers=outsider).status_code == 200
+    assert env.client.post("/widget/api/follow", json={"room_id": WIDGET_ROOM}).status_code == 401
+
+
 def test_import_returns_where_the_post_is(env):
     add_account(env)
     assert env.client.get("/widget/api/context", params={"room_id": WIDGET_ROOM}, headers=auth()).json()["can_import"] is True

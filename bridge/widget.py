@@ -26,7 +26,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from bridge.admins import is_admin
@@ -68,7 +68,24 @@ from bridge.widget_ui import Page, build_page, font_response
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# Reading is for anyone who may open the widget.
+_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/")
+
+
+async def require_local_user(request: Request) -> None:
+    """Every action here is one a command does, and those are only for this
+    homeserver's users (``bridge.commands``). Checked for all of them in
+    one place, as the handlers they share don't check."""
+    if request.method in ("GET", "HEAD", "OPTIONS") or request.url.path.startswith(_OPEN_TO_ALL):
+        return
+    entry = _sessions.get(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+    server = request.app.state.config.synapse.server_name
+    # Without a session, refused by the route itself.
+    if entry is not None and entry[0].split(":", 1)[-1] != server:
+        raise HTTPException(403, f"This is only for users of {server}.")
+
+
+router = APIRouter(dependencies=[Depends(require_local_user)])
 
 _HLS_VERSION = "1.7.4"
 _DIRECT_FILE = Path(__file__).parent / "widget_direct.js"
