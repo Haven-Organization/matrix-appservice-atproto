@@ -224,7 +224,33 @@ def test_api_needs_a_session(env):
     assert env.client.get("/widget/api/admin/settings").status_code == 401
 
 
+def test_video_player_is_served(env):
+    page = env.client.get("/widget").text
+    assert f"/widget/hls.js?v={widget._HLS_VERSION}" in page and "/*HLS_VERSION*/" not in page
+    response = env.client.get("/widget/hls.js")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/javascript")
+    assert f'"{widget._HLS_VERSION}"' in response.text
+    assert response.headers["content-encoding"] == "gzip"
+    plain = env.client.get("/widget/hls.js", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers and plain.content == response.content
+
+
 # -- Home --------------------------------------------------------------------------------------
+
+
+def test_video_embed_is_playable():
+    stream = "https://video.example.org/playlist.m3u8"
+    embed = {"$type": "app.bsky.embed.video#view", "playlist": stream, "thumbnail": "https://video.example.org/t.jpg",
+             "aspectRatio": {"width": 924, "height": 610}, "alt": "a game"}
+    expected = {"type": "video", "url": stream, "full_url": "https://post", "description": "a game",
+                "poster": "https://video.example.org/t.jpg", "aspect": "924 / 610"}
+    assert browse._media(embed, "https://post")[0] == [expected]
+    with_media = {"$type": "app.bsky.embed.recordWithMedia#view", "media": embed, "record": {}}
+    assert browse._media(with_media, "https://post")[0] == [expected]
+    bare = browse._media({"$type": "app.bsky.embed.video#view", "playlist": stream, "aspectRatio": {"width": "1;x"}}, "u")[0]
+    assert bare[0]["poster"] is None and bare[0]["aspect"] is None
+    assert browse._media({"$type": "app.bsky.embed.video#view", "playlist": "javascript:x"}, "u")[0] == []
 
 
 def test_feeds_lists_builtins_and_suggested(env):

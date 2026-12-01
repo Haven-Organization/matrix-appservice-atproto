@@ -18,9 +18,12 @@ shows state and triggers those; it holds no bridge logic of its own.
 
 from __future__ import annotations
 
+import gzip
 import logging
 import secrets
 import time
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -63,6 +66,9 @@ from bridge.widget_ui import build_page, font_response
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_HLS_VERSION = "1.7.4"
+_HLS_FILE = Path(__file__).parent / "widget_vendor" / f"hls-{_HLS_VERSION}.min.js"
 
 # -- sessions -----------------------------------------------------------------
 #
@@ -813,6 +819,20 @@ async def widget_font(name: str) -> FileResponse:
     return font_response(name)
 
 
+@lru_cache(maxsize=1)
+def _hls_gzipped() -> bytes:
+    return gzip.compress(_HLS_FILE.read_bytes())
+
+
+@router.get("/widget/hls.js")
+async def widget_hls(request: Request) -> Response:
+    """hls.js (Apache-2.0), which plays Bluesky's videos."""
+    headers = {"Cache-Control": "public, max-age=31536000, immutable", "Vary": "Accept-Encoding"}
+    if "gzip" not in request.headers.get("accept-encoding", ""):
+        return FileResponse(_HLS_FILE, media_type="text/javascript", headers=headers)
+    return Response(_hls_gzipped(), media_type="text/javascript", headers={**headers, "Content-Encoding": "gzip"})
+
+
 @router.get("/widget")
 async def widget_page() -> HTMLResponse:
     # no-store: otherwise a client's webview may keep showing an old
@@ -1150,8 +1170,10 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       time: post.created_at, url: post.url, openTitle: "Open on Bluesky",
       relations: relations, html: post.content_html, focused: !!(opts && opts.focused), embeds: embeds,
       onOpen: () => openThreadView(post.uri),
-      // A video is its thumbnail here, linking to the video.
-      media: (post.media || []).map((m) => ({ type: m.type === "video" ? "video-link" : m.type, url: m.url, full: m.full_url, description: m.description })),
+      media: (post.media || []).map((m) => ({
+        type: m.type, url: m.url, full: m.full_url, description: m.description, poster: m.poster, aspect: m.aspect,
+        start: m.type === "video" ? (video, fail) => playStream(video, m.url, fail) : null,
+      })),
       counts: [
         { icon: "reply", count: counts.replies, title: "Replies" },
         { icon: "restart", count: counts.reposts, title: "Reposts and quotes" },
@@ -1161,6 +1183,52 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
         ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
         : postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))],
     });
+  }
+
+  // Bluesky's videos are HLS streams: hls.js plays them, loaded with the
+  // first one played. Without it (iOS), the browser plays HLS itself.
+  let hlsLoad = null;
+  function loadHls() {
+    if (!hlsLoad) {
+      hlsLoad = new Promise((resolve, reject) => {
+        const script = el("script", { src: "/widget/hls.js?v=/*HLS_VERSION*/" });
+        script.onload = () => window.Hls ? resolve(window.Hls) : reject(new Error("hls.js didn't load"));
+        script.onerror = () => { script.remove(); reject(new Error("hls.js didn't load")); };
+        document.head.appendChild(script);
+      });
+      hlsLoad.catch(() => { hlsLoad = null; });
+    }
+    return hlsLoad;
+  }
+  async function playStream(video, url, fail) {
+    const play = () => { const p = video.play(); if (p) p.catch(() => {}); };
+    const native = () => {
+      if (!video.canPlayType("application/vnd.apple.mpegurl")) { fail(); return; }
+      video.addEventListener("error", fail, { once: true });
+      video.src = url;
+      play();
+    };
+    let Hls;
+    try { Hls = await loadHls(); } catch (e) { native(); return; }
+    if (!video.isConnected) return;
+    if (!Hls.isSupported()) { native(); return; }
+    // A higher first guess at the connection's speed than hls.js's own: most
+    // videos are too short to start blurry and improve.
+    const hls = new Hls({ maxBufferLength: 30, capLevelToPlayerSize: true, abrEwmaDefaultEstimate: 5000000 });
+    // A video taken off the page (another section opened) stops loading.
+    const gone = new MutationObserver(() => { if (!video.isConnected) stop(); });
+    function stop() { gone.disconnect(); hls.destroy(); }
+    gone.observe(document.body, { childList: true, subtree: true });
+    let recovered = false;
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal) return;
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls.recoverMediaError(); return; }
+      stop();
+      fail();
+    });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    play();
   }
 
   let homeState = null;
@@ -2207,4 +2275,4 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""")
+""").replace("/*HLS_VERSION*/", _HLS_VERSION)

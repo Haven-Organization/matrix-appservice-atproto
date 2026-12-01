@@ -185,10 +185,17 @@ def _media(embed: Any, url: str) -> tuple[list[dict[str, Any]], dict[str, Any] |
                     "description": str(image.get("alt") or ""),
                 })
     elif kind.startswith("app.bsky.embed.video"):
-        # HLS doesn't play in most browsers' <video>: show the poster frame,
-        # linking to the post.
-        if isinstance(embed.get("thumbnail"), str):
-            media.append({"type": "video", "url": embed["thumbnail"], "full_url": url, "description": str(embed.get("alt") or "Video")})
+        # An HLS stream, which the page plays with hls.js.
+        playlist, thumbnail = embed.get("playlist"), embed.get("thumbnail")
+        if isinstance(playlist, str) and playlist.startswith("https://"):
+            ratio = embed.get("aspectRatio") if isinstance(embed.get("aspectRatio"), dict) else {}
+            width, height = ratio.get("width"), ratio.get("height")
+            sized = all(type(n) is int and n > 0 for n in (width, height))
+            media.append({
+                "type": "video", "url": playlist, "full_url": url, "description": str(embed.get("alt") or "Video"),
+                "poster": thumbnail if isinstance(thumbnail, str) else None,
+                "aspect": f"{width} / {height}" if sized else None,
+            })
     elif kind.startswith("app.bsky.embed.external"):
         card = embed.get("external")
         if isinstance(card, dict) and isinstance(card.get("uri"), str) and card["uri"].startswith(("https://", "http://")):
