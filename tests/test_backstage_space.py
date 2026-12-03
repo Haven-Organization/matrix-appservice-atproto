@@ -216,7 +216,7 @@ def quiet_room_setup(monkeypatch):
     async def nothing(*args, **kwargs):
         return None
 
-    for name in ("_mark_profile_room", "_apply_banner", "send_bridge_info", "add_bridge_widget"):
+    for name in ("_mark_profile_room", "_apply_banner", "send_bridge_info"):
         monkeypatch.setattr(remote_accounts, name, nothing)
 
 

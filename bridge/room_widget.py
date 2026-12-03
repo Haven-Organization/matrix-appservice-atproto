@@ -1,6 +1,7 @@
 """Adds the bridge's room widget (the web UI served by ``bridge.widget``) to
 a room as a state event, as matrix-appservice-activitypub does: on the
-``widget`` command, and whenever the bridge creates a room.
+``widget`` command, and whenever the bridge creates a local user's Profile
+Room or notifications room. No other room gets it by itself.
 
 Each room is given the widget once. ``add_bridge_widget`` records that it
 did (``widget_added:<room>``) so the startup pass (``add_missing_widgets``)
@@ -69,26 +70,22 @@ async def add_bridge_widget(app: FastAPI, room_id: str) -> bool:
 
 
 async def _managed_rooms(app: FastAPI) -> list[str]:
-    """Every room the bridge made: Remote User Rooms, and each local user's
-    Profile Room, space, notifications room and chat rooms."""
+    """The rooms that get the widget by themselves: each local user's
+    Profile Room and notifications room."""
     repository = app.state.repository
-    rooms = [remote.room_id for remote in await repository.list_remote_accounts()]
+    rooms = []
     for account in await repository.list_accounts():
         if account.profile_room_id:
             rooms.append(account.profile_room_id)
-        for extra in (
-            await repository.get_user_space(account.matrix_user_id),
-            await repository.get_notifications_room(account.matrix_user_id),
-        ):
-            if extra:
-                rooms.append(extra)
-        rooms += [chat.room_id for chat in await repository.list_chat_rooms(account.did)]
+        notifications = await repository.get_notifications_room(account.matrix_user_id)
+        if notifications:
+            rooms.append(notifications)
     return list(dict.fromkeys(rooms))
 
 
 async def add_missing_widgets(app: FastAPI) -> None:
-    """At startup: give the widget to every room the bridge made that has
-    never had it."""
+    """At startup: give the widget to each of those rooms that has never
+    had it."""
     repository = app.state.repository
     added = 0
     for room_id in await _managed_rooms(app):

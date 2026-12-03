@@ -260,7 +260,7 @@ Blocking, refilling rooms, and other things almost nobody needs day to day.
 
 **Who can run it:** Any local user, in any room the bot is in and may change the settings of.
 
-**Notes:** Every room the bridge creates gets the widget by itself, and rooms made before the widget existed get it once, the next time the bridge starts. A room's members can remove it, and it isn't put back. Running `]widget` adds a fresh one each time, so running it again adds a second rather than doing nothing; remove a stale one in your client's widgets panel.
+**Notes:** Your Profile Room and notifications room get the widget by itself, and if they were made before the widget existed, they get it once, the next time the bridge starts. No other room gets it unless you run this. A room's members can remove it, and it isn't put back. Running `]widget` adds a fresh one each time, so running it again adds a second rather than doing nothing; remove a stale one in your client's widgets panel.
 
 ---
 
