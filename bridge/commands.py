@@ -951,7 +951,7 @@ async def run_follows_import(request: Request, *, account: Account, room_id: str
 async def _handle_widget(request: Request, *, sender: str, room_id: str) -> None:
     """Add the bridge's widget to this room (see ``bridge.room_widget``)."""
     if await add_bridge_widget(request.app, room_id):
-        await notice(request, room_id, "Added the Bluesky Bridge widget to this room -- open it from your client's widgets/apps panel.")
+        await notice(request, room_id, "Added the Bluesky widget to this room -- open it from your client's widgets/apps panel.")
     else:
         await notice(request, room_id, "Couldn't add the widget here -- I need permission to change this room's settings.")
 

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 # they look for (the same reasoning as the dual m.bridge/uk.half-shot.bridge
 # bridge info).
 WIDGET_STATE_TYPES = ("m.widget", "im.vector.modular.widgets")
-WIDGET_NAME = "Bluesky Bridge"
+WIDGET_NAME = "Bluesky"
 
 
 def _bot(app: FastAPI) -> str:

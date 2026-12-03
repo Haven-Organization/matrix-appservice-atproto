@@ -1019,7 +1019,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bluesky Bridge</title>
+<title>Bluesky</title>
 <link rel="icon" href="/widget/icon">
 <style>
 /*UI_CSS*/
