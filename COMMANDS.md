@@ -369,7 +369,7 @@ The commands below directly manipulate the binding between a Matrix room and a B
 
 ## Widget vs. commands
 
-The room widget is a small web page served by the bridge (`/widget` under `bridge.public_base_url`) that widget-capable clients such as Element show in a room. It never trusts what its own address says about who you are: it asks your client for a Matrix OpenID token, which your homeserver vouches for, and it only acts in a room you are joined to. Each button runs the same handler the command does, with the same checks, and answers with the same notice in the room.
+The room widget is a small web page served by the bridge (`/widget` under `bridge.public_base_url`) that widget-capable clients such as Element show in a room. It never trusts what its own address says about who you are: it asks your client for a Matrix OpenID token, which your homeserver vouches for, and it only acts in a room you choose if you are joined to it. Each button runs the same handler the command does, with the same checks, and shows its answer.
 
 It covers `create profile`, `follow`, `unfollow`, `block`, `unblock`, `chat`, `import <url>`, `import follows` (from a handle, or a file handed over directly), `backfill` (including the admin-only custom count), `banner` (an image handed over directly), `link profile`, `unlink profile`, `replace room` and `delete profile`. It also shows a list of who you follow, each with an Unfollow button. Its Settings > Notifications tab has a toggle for each notification preference (`set`). Importing a post from the widget's Home page answers on the page itself rather than with a notice in the room, and so do profile edits, preference toggles and Room recovery.
 

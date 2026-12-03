@@ -64,6 +64,7 @@ from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space
 from bridge.synapse_client import SynapseError
+from bridge.widget_answers import AnsweringRoute, asked_by, needs_room
 from bridge.widget_limits import limit
 from bridge.widget_ui import Page, build_page, font_response
 
@@ -86,7 +87,17 @@ async def require_local_user(request: Request) -> None:
         raise HTTPException(403, f"This is only for users of {server}.")
 
 
-router = APIRouter(dependencies=[Depends(require_local_user)])
+# About the room they are run in, or asked to be confirmed there.
+_ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in (
+    "replace_room", "backfill", "link_profile", "unlink_profile", "delete_profile",
+))
+
+
+async def require_room(request: Request) -> None:
+    await needs_room(request, _ROOM_ACTIONS)
+
+
+router = APIRouter(dependencies=[Depends(require_local_user), Depends(require_room)], route_class=AnsweringRoute)
 
 _HLS_VERSION = "1.7.4"
 _DIRECT_FILE = Path(__file__).parent / "widget_direct.js"
@@ -121,12 +132,16 @@ def _session_user(request: Request) -> str:
         _sessions.pop(session_id, None)
         raise HTTPException(401, "Session expired -- reload the widget.")
     limit(request, entry[0])
+    asked_by(entry[0])
     return entry[0]
 
 
 async def _room_member(request: Request, room_id: str) -> str:
-    """The session's user, provided they are joined to ``room_id``."""
+    """The session's user, provided they are joined to ``room_id``, if
+    there is one: a widget opened on its own has none."""
     user = _session_user(request)
+    if not room_id:
+        return user
     try:
         member = await request.app.state.synapse.get_room_state(
             room_id, "m.room.member", user, as_user_id=bot_mxid(request.app.state.config)
@@ -221,7 +236,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
     repository = app.state.repository
     own = await repository.get_account_for_user(user)
 
-    room: dict[str, Any] = {"kind": "unmanaged"}
+    room: dict[str, Any] = {"kind": "unmanaged" if room_id else "none"}
     profile_account = await repository.get_account_for_profile_room(room_id)
     remote = await repository.get_remote_account_for_room(room_id)
     chat = await repository.get_chat_room_for_room(room_id)
@@ -1085,6 +1100,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
     let data = {};
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) throw new Error(errorMessage(data, res.status));
+    // Without a room, what the bot would have said there; after any "Done."
+    if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
     return data;
   }
 
@@ -2167,7 +2184,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         el("h2", { text: "This room: your space" }),
         el("div", { class: "sub", text: "Holds every room the bridge manages for you." }),
       ]));
-    } else if (!ctx.has_profile_room) {
+    } else if (kind !== "none" && !ctx.has_profile_room) {
       app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "This room" }),
         el("div", { class: "sub", text: "You can make it your Profile Room: what you post here is then published on Bluesky, and its name, topic and avatar become your profile's." }),
@@ -2479,7 +2496,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
     homeState = null;
     connecting = null;
     connectError = "";
-    if (!roomId) { failConnecting("Open this from a Matrix room's widget panel."); return; }
     signIn = {};
     signIn.done = new Promise((resolve, reject) => { signIn.ok = resolve; signIn.fail = reject; });
     signIn.done.catch(() => {});

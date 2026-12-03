@@ -653,3 +653,17 @@ def test_only_an_avatar_image_is_served(env, monkeypatch):
         kind["type"] = other
         assert env.client.get("/widget/api/my_avatar", headers=auth()).status_code == 404
     assert env.client.get("/widget/api/my_avatar").status_code == 401
+
+
+# -- opened on its own, without a room --------------------------------------------------------
+
+
+def test_without_a_room(env):
+    assert "room" not in env.client.get("/widget/api/context", headers=auth()).json()
+    answer = env.client.post("/widget/api/follow", json={"room_id": "", "handle": "carol.example.org"}, headers=auth()).json()
+    assert answer["ok"] and any("create profile" in m for m in answer["messages"])
+    for about_a_room in ("backfill", "replace_room", "link_profile", "unlink_profile", "delete_profile"):
+        assert env.client.post(f"/widget/api/{about_a_room}", json={"room_id": ""}, headers=auth()).status_code == 400
+        assert env.client.post(f"/widget/api/{about_a_room}", json={"room_id": "!other:example.org"}, headers=auth()).status_code == 403
+    assert env.client.post("/widget/api/follow", json={"room_id": ""}).status_code == 401
+

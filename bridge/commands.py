@@ -61,6 +61,7 @@ from bridge.spaces import add_room_to_space
 from bridge.repository import Account, RemoteAccount
 from bridge.room_widget import add_bridge_widget
 from bridge.synapse_client import SynapseError
+from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +176,9 @@ def message_addresses_bot(content: dict, config: Any) -> bool:
 async def notice(request: Request, room_id: str, message: str, *, html_message: str | None = None) -> None:
     """Send an ``m.notice`` as the bot. ``message`` is always the plain-text
     form; ``html_message`` adds a formatted one."""
+    room_id = await say(room_id, message, request.app.state.repository.get_notifications_room) or ""
+    if not room_id:
+        return
     content: dict[str, Any] = {"msgtype": "m.notice", "body": message}
     if html_message is not None:
         content["format"] = "org.matrix.custom.html"
