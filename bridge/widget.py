@@ -1269,14 +1269,17 @@ _PAGE = Page(build_page(r"""<!doctype html>
       return Object.assign({}, found, { accounts: accounts });
     }, () => viaBridge(true));
   }
-  function loadFeedCatalog() {
+  function loadFeedCatalog(feed) {
+    const viaBridge = () => api("/widget/api/browse/feeds");
+    // Following isn't asked about, so neither is what it could be switched to.
+    if (feed === "following" && permission.choice(SOURCES) === null) return viaBridge();
     return fromBluesky(async () => ({
       builtin: [
         { id: "following", label: "Following", available: known().has_profile !== false },
         { id: "discover", label: "Discover", available: true },
       ],
       suggested: await direct.suggestedFeeds(),
-    }), () => api("/widget/api/browse/feeds"));
+    }), viaBridge);
   }
   function loadFeedInfo(reference) {
     return fromBluesky(() => direct.feedInfo(reference), () => api("/widget/api/browse/feed_info?feed=" + encodeURIComponent(reference)));
@@ -1648,9 +1651,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
     }
     const feedSelect = dropdown(feedOptions(state.feed, switchToFeed), state.feed, switchToFeed, "Feed");
     refreshHomeMenu = () => feedSelect.setOptions(feedOptions(state.feed, switchToFeed));
-    if (!feedCatalog) {
-      loadFeedCatalog().then((data) => { feedCatalog = data; feedSelect.setOptions(feedOptions(state.feed, switchToFeed)); }).catch(() => {});
+    function loadCatalog() {
+      if (!feedCatalog) loadFeedCatalog(state.feed).then((data) => { feedCatalog = data; feedSelect.setOptions(feedOptions(state.feed, switchToFeed)); }).catch(() => {});
     }
+    loadCatalog();
 
     async function runSearch() {
       const q = searchInput.value.trim();
@@ -1687,7 +1691,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
         searchResults.appendChild(el("div", { class: "row" }, [
           plainButton("Clear results", () => { searchResults.innerHTML = ""; searchInput.value = ""; }),
         ]));
-      } catch (err) { searchResults.innerHTML = ""; toast(err.message, false); }
+      } catch (err) {
+        searchResults.innerHTML = "";
+        if (err.undecided) searchResults.appendChild(loadFailed(err, runSearch)); else toast(err.message, false);
+      }
     }
     const browseRow = [feedSelect];
     if (loadUserFeeds().some((f) => f.uri === state.feed)) {
@@ -1730,7 +1737,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
     }
     function renderFeedList() { syncChildren(feed, feedNodes()); }
     refreshHome = renderFeedList;
-    function retryLoad() { state.failed = null; loadMore(); }
+    function retryLoad() { state.failed = null; loadMore(); loadCatalog(); }
+    // Answered meanwhile, in Settings.
+    if (state.failed && state.failed.undecided && state.failed.answered()) state.failed = null;
 
     async function loadMore() {
       if (state.loading || state.done || state.failed) return;
@@ -1748,7 +1757,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           return true;
         }));
       } catch (e) {
-        state.failed = e.message || "Couldn't load posts.";
+        state.failed = e;
       } finally {
         state.loading = false;
         if (state === homeState) refreshHome();
@@ -1795,7 +1804,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           done = !cursor;
         })
         .catch((e) => {
-          failure = loadFailed(e.message, () => loadMorePosts(true));
+          failure = loadFailed(e, () => loadMorePosts(true));
           feed.appendChild(failure);
         })
         .finally(() => { loading = false; });
@@ -2009,7 +2018,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     }
     refresh().catch((e) => {
       content.innerHTML = "";
-      content.appendChild(loadingNote(e.message || "Couldn't load that profile."));
+      content.appendChild(pageFailed(e, "Couldn't load that profile.", render));
     });
   }
 
@@ -2030,7 +2039,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         (data.replies || []).map((reply) => ({ post: renderLiveCard(reply), answer: reply.op_reply ? renderLiveCard(reply.op_reply) : null }))));
     }).catch((e) => {
       content.innerHTML = "";
-      content.appendChild(loadingNote(e.message || "Couldn't load that thread."));
+      content.appendChild(pageFailed(e, "Couldn't load that thread.", render));
     });
   }
 
