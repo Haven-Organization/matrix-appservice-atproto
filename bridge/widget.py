@@ -2050,7 +2050,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         top.push(small(p.is_following
           ? dangerButton("Unfollow", (e) => profileAction("/widget/api/unfollow", p, e.currentTarget))
           : primaryButton("Follow", (e) => profileAction("/widget/api/follow", p, e.currentTarget))));
-        if (p.room_id && ctx.is_admin) top.push(moreMenu([{ label: "Replace room", confirm: "Create a fresh room for @" + p.handle + " and retire this one?", run: (btn) => roomAction("/widget/api/replace_room", p.room_id, null, btn) }], "More"));
+        if (p.room_id && ctx.is_admin) top.push(moreMenu([{ label: "Replace room", confirm: REPLACE_ROOM, run: (btn) => roomAction("/widget/api/replace_room", p.room_id, null, btn) }], "More"));
       }
       const extra = [el("div", { class: "sub", text: p.followers_count + " followers · " + p.follows_count + " following · " + p.posts_count + " posts" })];
       if (other) {
@@ -2137,18 +2137,21 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const replace = (question) => ({ label: "Replace room", confirm: question, run: (btn) => roomAction("/widget/api/replace_room", info.room_id, null, btn, reload) });
     if (row.kind === "profile" && info.status === "not_created") {
       return moreMenu([{ label: "Link a room", run: (btn) => rooms.pick("Link a room", "What you post in it is then published on Bluesky, and its name, topic and avatar become your profile's. You and the bot have to be in it.")
-        .then((room) => { if (room) withConfirm("Make this room your Bluesky profile? Everything you post there from then on is published publicly.", (b) => roomAction("/widget/api/link_profile", room.room_id, null, b, () => loadContext().then(reload)))({ currentTarget: btn }); }) }], row.label + " actions");
+        .then((room) => room && confirmDialog({ title: "Make " + (room.name || "this room") + " your Profile Room?", button: "Make it my Profile Room", points: [
+          "Everything you post there from then on is published publicly on Bluesky.",
+          "Its name, topic and avatar become your Bluesky profile's.",
+        ] }).then((yes) => { if (yes) roomAction("/widget/api/link_profile", room.room_id, null, btn, () => loadContext().then(reload)); })) }], row.label + " actions");
     }
     if (row.kind === "space" && info.room_id) return moreMenu([replaceSpace("/widget/api/replace_space", {}, reload)], row.label + " actions");
     if (info.status !== "open") return null;
     if (row.kind === "profile") {
       return moreMenu([
-        replace("Create a fresh Profile Room and retire this one?"),
-        { label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", info.room_id, null, btn, () => loadContext().then(reload)) },
-        { label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", info.room_id, null, btn, reload) },
+        replace(REPLACE_ROOM),
+        { label: "Unlink profile", danger: true, confirm: unlinkProfile(info.identity), run: (btn) => roomAction("/widget/api/unlink_profile", info.room_id, null, btn, () => loadContext().then(reload)) },
+        { label: "Delete profile", danger: true, confirm: deleteProfile(info.identity), run: (btn) => roomAction("/widget/api/delete_profile", info.room_id, null, btn, reload) },
       ], row.label + " actions");
     }
-    if (row.kind === "notifications") return moreMenu([replace("Create a fresh notifications room and retire this one?")], row.label + " actions");
+    if (row.kind === "notifications") return moreMenu([replace(REPLACE_NOTIFICATIONS)], row.label + " actions");
     return null;
   }
 
@@ -2290,7 +2293,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
   // A space has no timeline for the bot to ask in, so this asks here.
   function replaceSpace(path, body, after) {
-    return { label: "Replace space", confirm: "Create a fresh space with the same rooms in it, and retire this one?", run: (btn) => {
+    return { label: "Replace space", confirm: { title: "Replace this space?", button: "Replace space", points: [
+      "A new space is made, and every room in this one is moved into it, in the same order.",
+      "This space is emptied and marked as replaced. The rooms themselves don't change.",
+      "You're invited to the new space: accept the invite to see it.",
+    ] }, run: (btn) => {
       btn.disabled = true;
       return api(path, { method: "POST", body: body })
         .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
@@ -2298,9 +2305,38 @@ _PAGE = Page(build_page(r"""<!doctype html>
         .finally(() => { btn.disabled = false; });
     } };
   }
-  const REPLACE_ROOM = "Create a fresh replacement room and retire this one?";
-  const UNLINK_PROFILE = "Detach this room from its Bluesky identity? Nothing posted there is published until a room is linked again.";
-  const DELETE_PROFILE = "Start deleting this Bluesky identity? It is confirmed by replying \"confirm\" to the bot in the room.";
+  // What each of these does, said before it is done (see confirmDialog).
+  const ASKS_IN_ROOM = "The bot then asks you to confirm in the room. Nothing happens until you do.";
+  const REPLACE_ROOM = { title: "Replace this room?", button: "Replace room", danger: true, text: "A new room takes this one's place. Nothing changes on Bluesky.", points: [
+    "A new room is made for the same purpose, set up the way the bridge sets rooms up now, and linked to this one.",
+    "This room is closed off (tombstoned) and renamed to end in \"(Replaced\" and the date. Nobody is removed from it, and its history stays.",
+    "For a Profile Room or an account's room, the other people of this server in it are invited to the new one too.",
+    "A Profile Room shared with another bridge can't be replaced: that bridge would be left in the old one.",
+    ASKS_IN_ROOM,
+  ] };
+  const REPLACE_NOTIFICATIONS = { title: "Replace your notifications room?", button: "Replace room", danger: true, points: [
+    "A new notifications room is made, and the bot's notifications go there from then on.",
+    "This one is closed off (tombstoned) and renamed to end in \"(Replaced\" and the date. Its history stays.",
+    ASKS_IN_ROOM,
+  ] };
+  function unlinkProfile(who) {
+    return { title: "Unlink " + (who || "this identity") + " from its Profile Room?", button: "Unlink", danger: true, points: [
+      "Nothing posted in the room is published any more.",
+      "Anyone with enough power in the room could then make it a different identity's Profile Room.",
+      "Nothing is told to Bluesky or deleted: the handle, DID, posts, follows and followers all stay. You can link the identity to a room again later.",
+      "Posts already made are still built from the room's messages, so keep the bot in it.",
+      ASKS_IN_ROOM,
+    ] };
+  }
+  function deleteProfile(who) {
+    return { title: "Delete " + (who || "this identity") + "?", button: "Delete identity", danger: true, text: "This can't be undone.", points: [
+      "Bluesky is told the account is deleted: the profile and every post disappear there, and the DID is retired for good.",
+      "Its signing key, follows and all record of its posts are erased here, and the handle is freed.",
+      "You're removed from the other rooms the bridge put you in (followed accounts, chats, notifications) and from your space.",
+      "The Profile Room stays, renamed to end in \"(Deleted)\", for you to leave when you like.",
+      "The bot lists all of this in the room and asks you to confirm there. Nothing happens until you do.",
+    ] };
+  }
 
   // -- Admin -----------------------------------------------------------------
 
@@ -2370,11 +2406,12 @@ _PAGE = Page(build_page(r"""<!doctype html>
     if (it.kind === "Profile") {
       items = [replace];
       if (it.owner_matrix_id === ctx.matrix_user_id) {
-        items.push({ label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", id, null, btn) });
-        items.push({ label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", id, null, btn) });
+        items.push({ label: "Unlink profile", danger: true, confirm: unlinkProfile("@" + it.maps_to), run: (btn) => roomAction("/widget/api/unlink_profile", id, null, btn) });
+        items.push({ label: "Delete profile", danger: true, confirm: deleteProfile("@" + it.maps_to), run: (btn) => roomAction("/widget/api/delete_profile", id, null, btn) });
       }
     } else if (it.kind === "Remote User") items = backfillItems(id).concat([replace]);
-    else if (it.kind === "Chat" || it.kind === "Notifications") items = [replace];
+    else if (it.kind === "Notifications") items = [Object.assign({}, replace, { confirm: REPLACE_NOTIFICATIONS })];
+    else if (it.kind === "Chat") items = [replace];
     else if (it.kind === "Space" && it.owner_matrix_id) items = [replaceSpace("/widget/api/admin/replace_space", { user: it.owner_matrix_id })];
     return moreMenu([{ label: "Invite me", run: (btn) => {
       btn.disabled = true;
