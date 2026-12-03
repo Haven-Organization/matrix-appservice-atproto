@@ -1375,7 +1375,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   let profileView = null;
   let threadView = null;
   let adminSubTab = "identities";
-  let settingsSubTab = "notifications";
+  let settingsSubTab = "general";
   let mobileMenuOpen = false;
 
   // -- identity (sidebar card) ----------------------------------------------------
@@ -2195,8 +2195,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { renderSourcesCard(app); return; } // only what's for anyone browsing
     app.appendChild(pillTabs([
-      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
       { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
+      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
