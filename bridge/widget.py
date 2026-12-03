@@ -739,6 +739,9 @@ async def widget_recovery_rooms(request: Request) -> JSONResponse:
         except SynapseError:
             members = []
         result[kind] = {"room_id": room_id, "status": "open" if user in members else "rejoin"}
+    own = await request.app.state.repository.get_account_for_user(user)
+    if own is not None:
+        result["profile"]["identity"] = "@" + request.app.state.pds.handle_of(own)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -2153,7 +2156,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
-      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. More is under each one's …" }),
+      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. Each one's … menu has advanced options for managing it." }),
       list,
     ]));
 
@@ -2164,6 +2167,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           const info = data[row.kind] || { room_id: null, status: "not_created" };
           const meta = el("div", { class: "meta" }, [
             el("div", { class: "name", text: row.label }),
+            info.identity ? el("div", { class: "note", text: "For " + info.identity }) : null,
             info.room_id ? el("div", { class: "mono muted", text: info.room_id }) : null,
           ]);
           let actionBtn;

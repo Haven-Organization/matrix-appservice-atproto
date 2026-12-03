@@ -466,7 +466,7 @@ def test_recovery_rooms_and_rejoin(env):
 
     _run(env, seed())
     data = env.client.get("/widget/api/recovery_rooms", headers=auth()).json()
-    assert data["profile"] == {"room_id": PROFILE_ROOM, "status": "open"}
+    assert data["profile"] == {"room_id": PROFILE_ROOM, "status": "open", "identity": "@alice.example.org"}
     assert data["space"] == {"room_id": "!space:example.org", "status": "rejoin"}
     assert data["notifications"]["status"] == "not_created"
     assert env.client.post("/widget/api/rejoin_room", json={"kind": "space"}, headers=auth()).json() == {"ok": True}
