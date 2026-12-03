@@ -64,6 +64,7 @@ from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space
 from bridge.synapse_client import SynapseError
+from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room
 from bridge.widget_limits import limit
 from bridge.widget_ui import Page, build_page, font_response
@@ -74,13 +75,18 @@ logger = logging.getLogger(__name__)
 _OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/")
 
 
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    return auth[len("bearer "):].strip() if auth.lower().startswith("bearer ") else ""
+
+
 async def require_local_user(request: Request) -> None:
     """Every action here is one a command does, and those are only for this
     homeserver's users (``bridge.commands``). Checked for all of them in
     one place, as the handlers they share don't check."""
     if request.method in ("GET", "HEAD", "OPTIONS") or request.url.path.startswith(_OPEN_TO_ALL):
         return
-    entry = _sessions.get(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+    entry = _sessions.get(_bearer(request))
     server = request.app.state.config.synapse.server_name
     # Without a session, refused by the route itself.
     if entry is not None and entry[0].split(":", 1)[-1] != server:
@@ -112,12 +118,21 @@ _SESSION_TTL_SECONDS = 3600
 _sessions: dict[str, tuple[str, float]] = {}  # session -> (matrix_user_id, expires_at)
 
 
-def _new_session(matrix_user_id: str) -> str:
+# Sessions of outsiders: users of other homeservers.
+_outsiders: set[str] = set()
+
+
+def _new_session(matrix_user_id: str, *, outsider: bool = False) -> str:
     now = time.monotonic()
     for session_id, (_user, expires_at) in list(_sessions.items()):
         if expires_at < now:
             del _sessions[session_id]
+    _outsiders.intersection_update(_sessions)
+    if outsider and len(_outsiders) >= widget_outsiders.MAX_SESSIONS:
+        raise HTTPException(429, "Too many users of other homeservers are signed in right now. Try again later.")
     session_id = secrets.token_urlsafe(32)
+    if outsider:
+        _outsiders.add(session_id)
     _sessions[session_id] = (matrix_user_id, now + _SESSION_TTL_SECONDS)
     return session_id
 
@@ -131,6 +146,8 @@ def _session_user(request: Request) -> str:
     if entry is None or time.monotonic() > entry[1]:
         _sessions.pop(session_id, None)
         raise HTTPException(401, "Session expired -- reload the widget.")
+    if session_id in _outsiders:
+        widget_outsiders.check(request, entry[0])
     limit(request, entry[0])
     asked_by(entry[0])
     return entry[0]
@@ -182,12 +199,16 @@ async def widget_session(request: Request) -> JSONResponse:
     if not isinstance(access_token, str) or not access_token or not isinstance(server_name, str):
         raise HTTPException(400, "access_token and matrix_server_name are required")
     config = request.app.state.config
-    if server_name != config.synapse.server_name:
+    outsider = server_name != config.synapse.server_name
+    if not outsider:
+        user = await request.app.state.synapse.verify_openid_token(access_token)
+        if user is None or user.split(":", 1)[-1] != config.synapse.server_name:
+            raise HTTPException(403, "Could not verify who you are with the homeserver.")
+    elif config.bridge.widget_other_homeservers:
+        user = await widget_outsiders.verify(request, server_name, access_token)
+    else:
         raise HTTPException(403, f"This widget only works for accounts on {config.synapse.server_name}.")
-    user = await request.app.state.synapse.verify_openid_token(access_token)
-    if user is None or user.split(":", 1)[-1] != config.synapse.server_name:
-        raise HTTPException(403, "Could not verify who you are with the homeserver.")
-    return JSONResponse({"session_id": _new_session(user), "matrix_user_id": user})
+    return JSONResponse({"session_id": _new_session(user, outsider=outsider), "matrix_user_id": user, "outsider": outsider})
 
 
 # -- what the page shows ----------------------------------------------------------
@@ -224,7 +245,7 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
         handle = f"{label_for_localpart(localpart)}.{server}"
     return {
         "access": "eligible" if local else "none", "handle": f"@{handle}", "problem": problem, "custom": False,
-        "display_name": await _display_name(request, user) or localpart,
+        "display_name": (await _display_name(request, user) if local else None) or localpart,
     }
 
 
@@ -280,7 +301,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
     return JSONResponse(
         {
             "matrix_user_id": user,
-            "is_admin": await is_admin(app, user),
+            "is_admin": _bearer(request) not in _outsiders and await is_admin(app, user),
             "has_profile": own is not None,
             "has_profile_room": own is not None and bool(own.profile_room_id),
             "can_import": await may_import(app, user),
@@ -1062,6 +1083,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
 
   let sessionId = null;
+  // Someone of another homeserver without a grant here: the bridge loads
+  // nothing for them, so only these are asked of it.
+  let outsider = false;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|direct_login\/)/;
 
   async function establishSession() {
     const creds = await getOpenIdToken();
@@ -1069,7 +1094,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       method: "POST",
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
-    sessionId = session.session_id;
+    sessionId = session.session_id; outsider = !!session.outsider;
   }
 
   let sessionRefreshPromise = null;
@@ -1087,6 +1112,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function api(path, opts, _isRetry) {
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
+    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     const body = opts.raw ? opts.raw : (opts.body ? JSON.stringify(opts.body) : undefined);
@@ -1121,13 +1147,18 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   const SOURCES = ["public.api.bsky.app"];
   const permission = sourcePermission("bluesky-bridge-sources", "Load posts straight from Bluesky?",
-    "Posts, threads and profiles come from the server below. Loaded straight from there, it sees your IP address, as Bluesky's media servers already do for pictures and videos. Otherwise this bridge's server loads them for you.",
-    "Use this server");
+    () => "Posts, threads and profiles come from the server below. Loaded straight from there, it sees your IP address, as Bluesky's media servers already do for pictures and videos. " + (outsider ? "They can't be shown here otherwise." : "Otherwise this bridge's server loads them for you."),
+    () => outsider ? "Don't load" : "Use this server");
 
   // The bridge is asked if the user would rather, or Bluesky couldn't be.
   async function fromBluesky(load, viaBridge) {
-    if (!await permission.ask(SOURCES)) return viaBridge();
-    try { return await load(); } catch (e) { return viaBridge(); }
+    // What is asked depends on who they are.
+    if (permission.choice(SOURCES) === null && !sessionId && signIn) await signIn.done.catch(() => {});
+    const allowed = await permission.ask(SOURCES);
+    if (!sessionId && signIn && !allowed) await signIn.done.catch(() => {});
+    if (!allowed && outsider) throw new Error("This server doesn't load posts for users of other homeservers. Allow loading from Bluesky in Settings.");
+    if (!allowed) return viaBridge();
+    try { return await load(); } catch (e) { if (outsider) throw e; return viaBridge(); }
   }
 
   // Which of posts are in Matrix isn't waited for: each card is told
@@ -1170,7 +1201,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function loadProfile(actor) {
     return fromBluesky(async () => {
       const profile = await direct.profile(actor.trim().replace(/^@/, ""));
-      return Object.assign(profile, await api("/widget/api/known/account?did=" + encodeURIComponent(profile.did)));
+      return Object.assign(profile, await api("/widget/api/known/account?did=" + encodeURIComponent(profile.did)).catch((e) => { if (!outsider) throw e; return {}; }));
     }, () => api("/widget/api/browse/profile?actor=" + encodeURIComponent(actor)));
   }
   function loadSearch(q) {
@@ -1788,7 +1819,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = outsider ? Promise.resolve("") : fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -2074,7 +2105,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function renderSourcesCard(app) {
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Where posts come from" }),
-      toggleRow("Load straight from Bluesky", "Faster, and Bluesky's public API sees your IP address. Off, this bridge's server loads posts for you.",
+      toggleRow("Load straight from Bluesky", "Faster, and Bluesky's public API sees your IP address. Off, " + (outsider ? "posts aren't shown." : "this bridge's server loads posts for you."),
         permission.choice(SOURCES) === true, (on) => permission.choose(SOURCES, on)),
     ]));
   }
@@ -2508,7 +2539,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
       });
       if (myGeneration !== startGeneration) return;
-      sessionId = session.session_id;
+      sessionId = session.session_id; outsider = !!session.outsider;
       signIn.ok();
       if (refreshHome) refreshHome();
       await loadContext();

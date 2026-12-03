@@ -143,6 +143,12 @@ Keep one hidden "backstage" space that every ghost joins once, and give the room
 
 Every feed page, search, thread and profile shown in the widget is fetched by the bridge. This is how many of those, plus imports, follows and backfills, one user's widget may ask for each minute. Past it the widget says to wait a minute. `0` means no limit.
 
+#### `bridge.widget_other_homeservers`
+
+**Default:** `false`
+
+Lets users of other homeservers sign in to the widget. Their homeserver is asked who they are (found by `.well-known`, an explicit port or port 8448; SRV records are not looked up). They can only browse, and everything they see is loaded by their own browser from its source, not through this server.
+
 ### Chat rooms
 
 #### `bridge.chat_rooms_as_dms`
