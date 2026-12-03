@@ -483,7 +483,7 @@ def test_admin_routes_refuse_non_admins(env):
         ("get", "/widget/api/admin/identities"), ("get", "/widget/api/admin/rooms"),
         ("get", "/widget/api/admin/backstage_space"), ("post", "/widget/api/admin/backstage_space/invite"),
         ("get", "/widget/api/admin/settings"), ("post", "/widget/api/admin/settings/bridge.chat_rooms_as_dms"),
-        ("post", "/widget/api/admin/settings/bridge.chat_rooms_as_dms/reset"),
+        ("post", "/widget/api/admin/settings/bridge.chat_rooms_as_dms/reset"), ("post", "/widget/api/admin/room_invite"),
     ):
         assert getattr(env.client, method)(path, headers=auth(USER)).status_code == 403, path
 
@@ -506,6 +506,13 @@ def test_admin_identities_and_rooms(env):
     assert {(r["kind"], r["room_id"]) for r in rooms} == {
         ("Profile", PROFILE_ROOM), ("Notifications", "!notes:example.org"), ("Remote User", REMOTE_ROOM),
     }
+
+
+def test_admin_is_invited_into_a_room(env):
+    response = env.client.post("/widget/api/admin/room_invite", json={"room": REMOTE_ROOM}, headers=auth(ADMIN))
+    assert response.json() == {"ok": True}
+    assert (REMOTE_ROOM, ADMIN) in env.synapse.invites
+    assert env.client.post("/widget/api/admin/room_invite", json={"room": "#alias:example.org"}, headers=auth(ADMIN)).status_code == 400
 
 
 def test_backstage_space_card(env):

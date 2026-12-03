@@ -822,6 +822,27 @@ async def widget_admin_rooms(request: Request) -> JSONResponse:
     return JSONResponse({"rooms": rooms}, headers={"Cache-Control": "no-store"})
 
 
+@router.post("/widget/api/admin/room_invite")
+async def widget_admin_room_invite(request: Request) -> JSONResponse:
+    """Invite the calling admin into one of the bridge's rooms (``room``,
+    not ``room_id``: they aren't in it yet), so they can act on it there."""
+    user = await _admin(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    room_id = room_in(str(body.get("room") or "")) if isinstance(body, dict) else None
+    if room_id is None or not room_id.startswith("!"):
+        raise HTTPException(400, "That isn't a room ID.")
+    try:
+        await request.app.state.synapse.invite_user(room_id, user, as_user_id=bot_mxid(request.app.state.config))
+    except SynapseError as exc:
+        if exc.errcode == "M_FORBIDDEN" and "already in the room" in str(exc).lower():
+            raise HTTPException(409, "You're already in that room.") from exc
+        raise HTTPException(502, "The homeserver refused that invite, try again.") from exc
+    return JSONResponse({"ok": True})
+
+
 async def _stored_backstage_space(request: Request) -> str | None:
     cached = getattr(request.app.state, "backstage_space_id", None)
     if cached:
@@ -1995,6 +2016,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         top.push(small(p.is_following
           ? dangerButton("Unfollow", (e) => profileAction("/widget/api/unfollow", p, e.currentTarget))
           : primaryButton("Follow", (e) => profileAction("/widget/api/follow", p, e.currentTarget))));
+        if (p.room_id && ctx.is_admin) top.push(moreMenu([{ label: "Replace room", confirm: "Create a fresh room for @" + p.handle + " and retire this one?", run: (btn) => roomAction("/widget/api/replace_room", p.room_id, null, btn) }], "More"));
       }
       const extra = [el("div", { class: "sub", text: p.followers_count + " followers · " + p.follows_count + " following · " + p.posts_count + " posts" })];
       if (other) {
@@ -2006,6 +2028,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
                 (btn) => profileAction("/widget/api/block", p, btn)
               ))),
         ]));
+        if (p.room_id && (p.is_following || ctx.is_admin)) {
+          extra.push(el("div", { class: "row" }, backfillItems(p.room_id).filter(Boolean).map((it) => small(plainButton(it.label.replace("…", ""), (e) => it.run(e.currentTarget))))));
+        }
       }
       extra.push(el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on Bluesky" }));
       content.appendChild(profileHeader({
@@ -2073,11 +2098,30 @@ _PAGE = Page(build_page(r"""<!doctype html>
     { kind: "space", label: "Space" },
   ];
 
+  // What else there is to do with one of these rooms.
+  function recoveryMenu(row, info, reload) {
+    const replace = (question) => ({ label: "Replace room", confirm: question, run: (btn) => roomAction("/widget/api/replace_room", info.room_id, null, btn, reload) });
+    if (row.kind === "profile" && info.status === "not_created") {
+      return moreMenu([{ label: "Link a room", run: (btn) => rooms.pick("Link a room", "What you post in it is then published on Bluesky, and its name, topic and avatar become your profile's. You and the bot have to be in it.")
+        .then((room) => { if (room) withConfirm("Make this room your Bluesky profile? Everything you post there from then on is published publicly.", (b) => roomAction("/widget/api/link_profile", room.room_id, null, b, () => loadContext().then(reload)))({ currentTarget: btn }); }) }], row.label + " actions");
+    }
+    if (info.status !== "open") return null;
+    if (row.kind === "profile") {
+      return moreMenu([
+        replace("Create a fresh Profile Room and retire this one?"),
+        { label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", info.room_id, null, btn, () => loadContext().then(reload)) },
+        { label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", info.room_id, null, btn, reload) },
+      ], row.label + " actions");
+    }
+    if (row.kind === "notifications") return moreMenu([replace("Create a fresh notifications room and retire this one?")], row.label + " actions");
+    return null;
+  }
+
   function renderRoomRecoveryCard(app) {
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
-      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself." }),
+      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. More is under each one's …" }),
       list,
     ]));
 
@@ -2104,7 +2148,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             });
           }
-          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn)]));
+          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn), recoveryMenu(row, info, load)]));
         });
       }).catch(() => {
         list.innerHTML = "";
@@ -2180,7 +2224,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
     renderSourcesCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
-    renderRoomsCard(app);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Follows" }),
       el("div", { class: "sub", text: "Bring over who you follow from another Bluesky account, or from a file." }),
@@ -2193,51 +2236,25 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   // What is about a room, in one the user chooses: everything else is the
   // same wherever the widget is opened.
-  const rooms = roomChooser({ api: api, reload: () => loadContext(), render: () => render() });
+  const rooms = roomChooser({ api: api });
 
-  function renderRoomsCard(app) {
-    app.appendChild(rooms.card("Bring in older posts, replace a room, or link or unlink your Profile Room. The bot answers in the room.", (r, card) => {
-      const row = (buttons) => card.appendChild(el("div", { class: "row" }, buttons));
-      const act = (path, body) => (btn) => rooms.action(path, body, btn);
-      const clicked = (path, body) => (e) => rooms.action(path, body && body(), e.target);
-      const replace = (question) => plainButton("Replace room", withConfirm(question, act("/widget/api/replace_room")));
-      if (r.kind === "profile") {
-        if (r.is_owner) {
-          card.appendChild(el("div", { class: "sub", text: "Your profile." }));
-          row([
-            replace("Create a fresh Profile Room and retire this one?"),
-            dangerButton("Unlink profile", withConfirm("Detach this room from your Bluesky identity? Nothing posted there is published until you link a room again.", act("/widget/api/unlink_profile"))),
-            dangerButton("Delete profile", withConfirm("Start deleting your Bluesky identity? You confirm it by replying \"confirm\" to the bot in the room.", act("/widget/api/delete_profile"))),
-          ]);
-        } else row([plainButton("View profile", () => openAccountProfile(r.did))]);
-      } else if (r.kind === "remote") {
-        row([plainButton("View full profile", () => openAccountProfile(r.did)), r.is_following ? badge("Following", true) : null].filter(Boolean));
-        if (!ctx.has_profile) return;
-        const backfill = [primaryButton("Backfill latest " + ctx.backfill_default_count + " posts", clicked("/widget/api/backfill"))];
-        if (ctx.is_admin) {
-          const count = el("input", { type: "number", min: "1", placeholder: "custom count" });
-          backfill.push(count, plainButton("Backfill custom amount", clicked("/widget/api/backfill", () => ({ count: parseInt(count.value || "0", 10) }))));
-          backfill.push(replace("Create a fresh room for @" + r.handle + " and retire this one?"));
-        }
-        row(backfill);
-      } else if (r.kind === "chat") {
-        card.appendChild(el("div", { class: "sub", text: "A chat" + (r.handle ? " with @" + r.handle : "") + "." }));
-        row([plainButton("View their profile", () => openAccountProfile(r.did)), r.is_owner ? replace("Create a fresh room for this chat and retire this one?") : null].filter(Boolean));
-      } else if (r.kind === "notifications") {
-        if (r.is_owner) row([replace("Create a fresh notifications room and retire this one?")]);
-      } else if (r.kind === "space") {
-        card.appendChild(el("div", { class: "sub", text: "Your space: it holds every room the bridge manages for you." }));
-      } else if (ctx.has_profile_room) {
-        card.appendChild(el("div", { class: "sub", text: "The bridge has nothing to do with this room." }));
-      } else {
-        card.appendChild(el("div", { class: "sub", text: "You can make it your Profile Room: what you post there is then published on Bluesky, and its name, topic and avatar become your profile's." }));
-        row([plainButton("Make it my Profile Room", withConfirm(
-          "Make this room your Bluesky profile? Everything you post there from then on is published publicly." +
-            (ctx.has_profile ? "" : " A Bluesky identity is also created and registered for you, publicly and permanently."),
-          act("/widget/api/link_profile")))]);
-      }
-    }));
+  // What is about a room runs in it: the bot answers there.
+  function roomAction(path, roomId, body, btn, after) {
+    if (btn) btn.disabled = true;
+    return api(path, { method: "POST", body: Object.assign({ room_id: roomId }, body || {}) })
+      .then(() => { toast("Done. The bot's answer is in that room.", true); if (after) after(); })
+      .catch((e) => toast(e.message, false))
+      .finally(() => { if (btn) btn.disabled = false; });
   }
+  function backfillItems(roomId) {
+    return [
+      { label: "Backfill latest " + ctx.backfill_default_count + " posts", run: (btn) => roomAction("/widget/api/backfill", roomId, null, btn) },
+      ctx.is_admin ? { label: "Backfill custom amount…", run: (btn) => askNumber("Backfill", "Number of posts").then((n) => { if (n) roomAction("/widget/api/backfill", roomId, { count: n }, btn); }) } : null,
+    ];
+  }
+  const REPLACE_ROOM = "Create a fresh replacement room and retire this one?";
+  const UNLINK_PROFILE = "Detach this room from its Bluesky identity? Nothing posted there is published until a room is linked again.";
+  const DELETE_PROFILE = "Start deleting this Bluesky identity? It is confirmed by replying \"confirm\" to the bot in the room.";
 
   // -- Admin -----------------------------------------------------------------
 
@@ -2298,6 +2315,29 @@ _PAGE = Page(build_page(r"""<!doctype html>
     }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
 
+  // An admin's actions on one of the bridge's rooms. Those the bot answers
+  // in the room need them in it: "Invite me" gets them there.
+  function adminRoomMenu(it) {
+    const id = it.room_id;
+    const replace = { label: "Replace room", confirm: REPLACE_ROOM, run: (btn) => roomAction("/widget/api/replace_room", id, null, btn) };
+    let items = [];
+    if (it.kind === "Profile") {
+      items = [replace];
+      if (it.owner_matrix_id === ctx.matrix_user_id) {
+        items.push({ label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", id, null, btn) });
+        items.push({ label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", id, null, btn) });
+      }
+    } else if (it.kind === "Remote User") items = backfillItems(id).concat([replace]);
+    else if (it.kind === "Chat" || it.kind === "Notifications") items = [replace];
+    return moreMenu([{ label: "Invite me", run: (btn) => {
+      btn.disabled = true;
+      api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })
+        .then(() => toast("Invited, check your invites.", true))
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } }].concat(items), "Room actions");
+  }
+
   function renderAdminRoomsSubTab(app) {
     let allItems = [];
     const filterInput = el("input", { type: "search", placeholder: "Filter by room id, maps to, owner…" });
@@ -2325,6 +2365,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
             el("div", { class: "name wrap" }, [badge(it.kind, true), el("span", { text: it.room_id })]),
             el("div", { class: "note", text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "shared, no single owner") }),
           ]),
+          adminRoomMenu(it),
         ]));
       });
     }
