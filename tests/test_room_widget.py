@@ -86,3 +86,41 @@ class SpaceSynapse:
         return "$last"
 
 
+def test_replacing_a_space_moves_its_rooms() -> None:
+    from bridge import spaces
+
+    synapse = SpaceSynapse()
+    repository = FakeRepository()
+    space_of: dict[str, str] = {}
+
+    async def get_user_space(user):
+        return space_of.get(user)
+
+    async def set_user_space(user, room_id):
+        space_of[user] = room_id
+
+    repository.get_user_space, repository.set_user_space = get_user_space, set_user_space
+    app = SimpleNamespace(state=SimpleNamespace(
+        config=SimpleNamespace(
+            appservice=SimpleNamespace(bot_localpart="bluesky", bot_avatar_mxc=None),
+            synapse=SimpleNamespace(server_name="example.org"),
+            bridge=SimpleNamespace(space_name="Bluesky", space_avatar_mxc=None),
+        ),
+        synapse=synapse,
+        repository=repository,
+    ))
+
+    async def scenario():
+        old = await spaces.ensure_user_space(app, USER)
+        await spaces.add_room_to_space(app, USER, NOTIFICATIONS, order=spaces.NOTIFICATIONS_ROOM_SPACE_ORDER)
+        await spaces.add_room_to_space(app, USER, REMOTE)
+        new = await spaces.replace_user_space(app, USER)
+        return old, new
+
+    old, new = asyncio.run(scenario())
+    assert space_of[USER] == new != old
+    children = {k: c for (t, k), c in synapse.state[new].items() if t == "m.space.child" and c.get("via")}
+    assert set(children) == {NOTIFICATIONS, REMOTE} and children[NOTIFICATIONS]["order"] == "1"
+    assert not any(t == "m.space.child" and c for (t, k), c in synapse.state[old].items())
+    assert synapse.state[old][("m.room.tombstone", "")]["replacement_room"] == new
+    assert synapse.created[-1]["predecessor"] == {"room_id": old, "event_id": "$last"}

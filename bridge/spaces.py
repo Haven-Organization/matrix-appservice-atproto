@@ -112,3 +112,56 @@ async def remove_room_from_space(app: FastAPI, matrix_user_id: str, child_room_i
     space_room_id = await app.state.repository.get_user_space(matrix_user_id)
     if space_room_id is not None:
         await _set_space_child(app, space_room_id=space_room_id, child_room_id=child_room_id, add=False)
+
+
+async def replace_user_space(app: FastAPI, matrix_user_id: str) -> str:
+    """Give ``matrix_user_id`` a fresh space in place of the one they have:
+    made as ``ensure_user_space`` makes one, holding every room the old one
+    held (in the same order), with the old one emptied and tombstoned to
+    point at it. Returns the new space's room ID; raises ``SynapseError``
+    if it can't be made, and ``LookupError`` if they have no space yet."""
+    repository = app.state.repository
+    synapse = app.state.synapse
+    config = app.state.config
+    bot = _bot(app)
+    old_space = await repository.get_user_space(matrix_user_id)
+    if old_space is None:
+        raise LookupError("no space yet")
+    try:
+        state = await synapse.get_full_state(old_space, as_user_id=bot)
+    except SynapseError:
+        logger.info("Could not read the old space %s", old_space, exc_info=True)
+        state = []
+    children = {
+        e["state_key"]: e.get("content") or {}
+        for e in state
+        if e.get("type") == "m.space.child" and (e.get("content") or {}).get("via")
+    }
+    predecessor = {"room_id": old_space}
+    try:
+        last = await synapse.get_last_event_id(old_space, as_user_id=bot)
+        if last:
+            predecessor["event_id"] = last
+    except SynapseError:
+        pass
+    new_space = await synapse.create_room(
+        as_user_id=bot,
+        name=config.bridge.space_name,
+        invite=[matrix_user_id],
+        avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
+        room_type=_SPACE_ROOM_TYPE,
+        power_level_users={matrix_user_id: 99},
+        predecessor=predecessor,
+    )
+    await repository.set_user_space(matrix_user_id, new_space)
+    for child, content in children.items():
+        await _set_space_child(app, space_room_id=new_space, child_room_id=child, add=True, order=content.get("order"))
+        await _set_space_child(app, space_room_id=old_space, child_room_id=child, add=False)
+    try:
+        await synapse.send_state_event(
+            old_space, "m.room.tombstone", {"body": "This space has been replaced.", "replacement_room": new_space}, as_user_id=bot
+        )
+    except SynapseError:
+        logger.info("Could not tombstone the old space %s", old_space, exc_info=True)
+    logger.info("Replaced space %s with %s for %s", old_space, new_space, matrix_user_id)
+    return new_space

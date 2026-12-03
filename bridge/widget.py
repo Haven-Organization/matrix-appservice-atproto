@@ -63,7 +63,7 @@ from bridge.commands import (
 from bridge.follows import invite_to_room, run_in_background
 from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
-from bridge.spaces import add_room_to_space
+from bridge.spaces import add_room_to_space, replace_user_space
 from bridge.synapse_client import SynapseError
 from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
@@ -761,6 +761,23 @@ async def widget_rejoin_room(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+async def _replace_space(request: Request, user: str) -> JSONResponse:
+    try:
+        new_space = await replace_user_space(request.app, user)
+    except LookupError as exc:
+        raise HTTPException(404, "There is no space to replace yet.") from exc
+    except SynapseError as exc:
+        raise HTTPException(502, "The homeserver refused that, try again.") from exc
+    return JSONResponse({"ok": True, "room_id": new_space})
+
+
+@router.post("/widget/api/replace_space")
+async def widget_replace_space(request: Request) -> JSONResponse:
+    """Replace the user's own space. The page asks first: a space has no
+    timeline for the bot to ask in."""
+    return await _replace_space(request, _session_user(request))
+
+
 # -- admin --------------------------------------------------------------------------------
 #
 # Every route re-checks that the session's user is a bridge admin.
@@ -841,6 +858,20 @@ async def widget_admin_room_invite(request: Request) -> JSONResponse:
             raise HTTPException(409, "You're already in that room.") from exc
         raise HTTPException(502, "The homeserver refused that invite, try again.") from exc
     return JSONResponse({"ok": True})
+
+
+@router.post("/widget/api/admin/replace_space")
+async def widget_admin_replace_space(request: Request) -> JSONResponse:
+    """Replace someone's space, for an admin."""
+    await _admin(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    user = body.get("user") if isinstance(body, dict) else None
+    if not isinstance(user, str) or not user.startswith("@"):
+        raise HTTPException(400, "Whose space?")
+    return await _replace_space(request, user)
 
 
 async def _stored_backstage_space(request: Request) -> str | None:
@@ -2105,6 +2136,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       return moreMenu([{ label: "Link a room", run: (btn) => rooms.pick("Link a room", "What you post in it is then published on Bluesky, and its name, topic and avatar become your profile's. You and the bot have to be in it.")
         .then((room) => { if (room) withConfirm("Make this room your Bluesky profile? Everything you post there from then on is published publicly.", (b) => roomAction("/widget/api/link_profile", room.room_id, null, b, () => loadContext().then(reload)))({ currentTarget: btn }); }) }], row.label + " actions");
     }
+    if (row.kind === "space" && info.room_id) return moreMenu([replaceSpace("/widget/api/replace_space", {}, reload)], row.label + " actions");
     if (info.status !== "open") return null;
     if (row.kind === "profile") {
       return moreMenu([
@@ -2252,6 +2284,16 @@ _PAGE = Page(build_page(r"""<!doctype html>
       ctx.is_admin ? { label: "Backfill custom amount…", run: (btn) => askNumber("Backfill", "Number of posts").then((n) => { if (n) roomAction("/widget/api/backfill", roomId, { count: n }, btn); }) } : null,
     ];
   }
+  // A space has no timeline for the bot to ask in, so this asks here.
+  function replaceSpace(path, body, after) {
+    return { label: "Replace space", confirm: "Create a fresh space with the same rooms in it, and retire this one?", run: (btn) => {
+      btn.disabled = true;
+      return api(path, { method: "POST", body: body })
+        .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } };
+  }
   const REPLACE_ROOM = "Create a fresh replacement room and retire this one?";
   const UNLINK_PROFILE = "Detach this room from its Bluesky identity? Nothing posted there is published until a room is linked again.";
   const DELETE_PROFILE = "Start deleting this Bluesky identity? It is confirmed by replying \"confirm\" to the bot in the room.";
@@ -2329,6 +2371,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       }
     } else if (it.kind === "Remote User") items = backfillItems(id).concat([replace]);
     else if (it.kind === "Chat" || it.kind === "Notifications") items = [replace];
+    else if (it.kind === "Space" && it.owner_matrix_id) items = [replaceSpace("/widget/api/admin/replace_space", { user: it.owner_matrix_id })];
     return moreMenu([{ label: "Invite me", run: (btn) => {
       btn.disabled = true;
       api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })
