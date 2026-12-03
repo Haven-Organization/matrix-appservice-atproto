@@ -41,6 +41,7 @@ from bridge.bridge_settings import (
     stored_overrides,
     value_of,
 )
+from bridge.atproto.handles import label_for_localpart
 from bridge.commands import (
     _block_rkey,
     _handle_backfill,
@@ -184,6 +185,34 @@ async def _display_name(request: Request, user_id: str) -> str | None:
         return None
 
 
+async def _default_profile(request: Request, user: str, own: Any) -> dict[str, Any]:
+    """What "create profile" would give the user, and whether they may
+    (``access``: "eligible" or "none"; ``problem``: why it would be refused)."""
+    app = request.app
+    localpart, _, server = user.removeprefix("@").partition(":")
+    local = server == app.state.config.synapse.server_name
+    problem = None
+    if own is not None:
+        handle = app.state.pds.handle_of(own)
+    elif local:
+        # As claim_handle_for_user decides, short of reaching the hostname.
+        claim = await app.state.repository.get_handle_claim_for_user(user)
+        label = claim.label if claim is not None else label_for_localpart(localpart)
+        if claim is None:
+            rejection = app.state.handle_policy.check(label)
+            if rejection is not None:
+                problem = rejection.message
+            elif await app.state.repository.get_handle_claim(label) is not None:
+                problem = f"'{label}' is already another user's handle."
+        handle = app.state.handle_policy.handle_for_label(label)
+    else:
+        handle = f"{label_for_localpart(localpart)}.{server}"
+    return {
+        "access": "eligible" if local else "none", "handle": f"@{handle}", "problem": problem, "custom": False,
+        "display_name": await _display_name(request, user) or localpart,
+    }
+
+
 @router.get("/widget/api/context")
 async def widget_context(request: Request, room_id: str) -> JSONResponse:
     user = await _room_member(request, room_id)
@@ -240,6 +269,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
             "has_profile": own is not None,
             "has_profile_room": own is not None and bool(own.profile_room_id),
             "can_import": await may_import(app, user),
+            "profile": await _default_profile(request, user, own),
             "own_handle": app.state.pds.handle_of(own) if own is not None else None,
             "domain": config.bridge.domain,
             "backfill_default_count": config.atproto.follow_backfill_count,
@@ -823,6 +853,27 @@ async def widget_admin_reset_setting(request: Request, key: str) -> JSONResponse
 # -- the page -----------------------------------------------------------------------
 
 
+_AVATAR_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
+
+
+@router.get("/widget/api/my_avatar")
+async def my_avatar(request: Request) -> Response:
+    """The user's Matrix avatar, for the page to show what their profile
+    would look like."""
+    user = _session_user(request)
+    synapse = request.app.state.synapse
+    try:
+        mxc = str((await synapse.get_profile(user)).get("avatar_url") or "")
+        download = await synapse.download_media(mxc)
+    except SynapseError:
+        download = None
+    if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
+        raise HTTPException(404, "No avatar")
+    return Response(download.content, media_type=download.content_type, headers={
+        "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
+    })
+
+
 @router.get("/widget/icon")
 async def widget_icon(request: Request) -> Response:
     """The bot's avatar, as the page's icon. Fetched here because the
@@ -1186,7 +1237,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       render();
     }
     if (!ctx.has_profile) {
-      bar.appendChild(identityCard(icon("plus"), "Create profile", "", () => openTab("settings")));
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", () => openTab("profile")));
       return;
     }
     const p = identityState.profile || {};
@@ -1555,7 +1606,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       if (state.needsProfile) {
         nodes.push(el("div", { class: "placeholder" }, [
           el("div", { class: "sub", text: "The Following feed needs a Bluesky identity here." }),
-          primaryButton("Get one in Settings", () => { currentTab = "settings"; render(); }),
+          primaryButton("Get one", openProfileTab),
         ]));
         return nodes;
       }
@@ -1713,21 +1764,33 @@ _PAGE = Page(build_page(r"""<!doctype html>
     return api(path, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, raw: file });
   }
 
-  function renderGetStartedCard(app) {
-    app.appendChild(el("div", { class: "section" }, [
-      el("h2", { text: "Get started" }),
-      el("div", { class: "sub", text: "You don't have a Bluesky identity here yet. Creating one registers a handle under " + ctx.domain + ", publicly and permanently, and gives you a Profile Room: what you post there is published on Bluesky." }),
-      el("div", { class: "row" }, [
-        primaryButton("Create my profile", withConfirm(
-          "Create your Bluesky identity? It is registered publicly and permanently.",
-          (btn) => doAction("/widget/api/create_profile", {}, btn)
-        )),
-      ]),
-    ]));
+  // -- without a profile -----------------------------------------------------------
+
+  const REPOSITORY = "https://github.com/Haven-Organization/matrix-appservice-atproto";
+  function openProfileTab() { currentTab = "profile"; profileView = null; threadView = null; mobileMenuOpen = false; render(); }
+  let myAvatar = null;
+  function loadMyAvatar() {
+    if (!myAvatar) {
+      myAvatar = fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+        .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
+    }
+    return myAvatar;
+  }
+  function renderNoProfile(app, options) {
+    const p = ctx.profile;
+    app.appendChild(profileAd(Object.assign({
+      network: "Bluesky", name: p.display_name, handle: p.handle, avatar: loadMyAvatar(), access: p.access, problem: p.problem, custom: p.custom,
+      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), repository: REPOSITORY,
+    }, options)));
   }
 
   function renderOwnProfileTab(app) {
-    if (!ctx.has_profile) { renderGetStartedCard(app); return; }
+    if (!ctx.can_import) {
+      renderNoProfile(app, { onDefault: withConfirm(
+        ctx.has_profile ? "Create your Profile Room?" : "Create your Bluesky identity? It is registered publicly and permanently.",
+        (btn) => doAction("/widget/api/create_profile", {}, btn)) });
+      return;
+    }
     const page = bleedPage(null);
     page.appendChild(loadingNote());
     app.appendChild(page);
@@ -1940,6 +2003,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // -- Settings ---------------------------------------------------------------
 
   function renderSettingsTab(app) {
+    if (!ctx.has_profile) { renderSourcesCard(app); return; } // only what's for anyone browsing
     app.appendChild(pillTabs([
       { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
       { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
@@ -2001,7 +2065,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function renderGeneralSettings(app) {
     renderThisRoomSection(app);
     renderSourcesCard(app);
-    if (!ctx.has_profile) { renderGetStartedCard(app); return; }
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
     app.appendChild(el("div", { class: "section" }, [

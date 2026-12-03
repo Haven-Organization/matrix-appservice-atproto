@@ -616,3 +616,40 @@ def test_search_leaves_out_accounts_the_page_found(env) -> None:
 def test_the_page_can_ask_bluesky_itself(env) -> None:
     page = _page_text(env.client)
     assert "/*DIRECT_JS*/" not in page and "https://public.api.bsky.app" in page
+
+
+# -- without a profile ------------------------------------------------------------------------
+
+
+def test_the_default_profile_is_described(env, monkeypatch):
+    def profile(user=USER):
+        return env.client.get("/widget/api/context", params={"room_id": WIDGET_ROOM}, headers=auth(user)).json()["profile"]
+
+    async def get_profile(user_id):
+        return {"displayname": "Alice A", "avatar_url": "mxc://example.org/pic"}
+
+    monkeypatch.setattr(env.synapse, "get_profile", get_profile, raising=False)
+    assert profile() == {"access": "eligible", "handle": "@alice.example.org", "problem": None, "custom": False, "display_name": "Alice A"}
+    monkeypatch.setattr(env.app.state.handle_policy, "check", lambda label: SimpleNamespace(message="Reserved."))
+    assert profile()["problem"] == "Reserved."
+    add_account(env)
+    assert profile()["problem"] is None
+
+
+def test_only_an_avatar_image_is_served(env, monkeypatch):
+    kind = {"type": "image/png"}
+
+    async def get_profile(user_id):
+        return {"avatar_url": "mxc://example.org/pic"}
+
+    async def download_media(mxc):
+        return SimpleNamespace(content=b"data", content_type=kind["type"])
+
+    monkeypatch.setattr(env.synapse, "get_profile", get_profile, raising=False)
+    monkeypatch.setattr(env.synapse, "download_media", download_media, raising=False)
+    answer = env.client.get("/widget/api/my_avatar", headers=auth())
+    assert answer.content == b"data" and answer.headers["x-content-type-options"] == "nosniff"
+    for other in ("image/svg+xml", "text/html"):
+        kind["type"] = other
+        assert env.client.get("/widget/api/my_avatar", headers=auth()).status_code == 404
+    assert env.client.get("/widget/api/my_avatar").status_code == 401
