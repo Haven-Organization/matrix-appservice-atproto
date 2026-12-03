@@ -405,8 +405,6 @@ def test_import_returns_where_the_post_is(env):
     )
     assert response.json() == {"ok": True, "room_id": REMOTE_ROOM, "event_id": "$imported"}
     assert env.calls.imported == [POST_URI]
-    outsider = env.client.post("/widget/api/import", json={"room_id": "!other:example.org", "url": POST_URI}, headers=auth())
-    assert outsider.status_code == 403
 
 
 # -- Profile ---------------------------------------------------------------------------------
@@ -667,3 +665,19 @@ def test_without_a_room(env):
         assert env.client.post(f"/widget/api/{about_a_room}", json={"room_id": "!other:example.org"}, headers=auth()).status_code == 403
     assert env.client.post("/widget/api/follow", json={"room_id": ""}).status_code == 401
 
+
+def test_choosing_a_room(env):
+    def chosen(room):
+        return env.client.get("/widget/api/room", params={"room": room}, headers=auth())
+
+    assert env.client.get("/widget/api/rooms", headers=auth()).json() == {"rooms": []}
+    add_account(env)
+    [own] = [r for r in env.client.get("/widget/api/rooms", headers=auth()).json()["rooms"] if r["kind"] == "Your profile"]
+    assert own["room_id"] == PROFILE_ROOM
+    profile = chosen(PROFILE_ROOM).json()
+    assert profile["kind"] == "profile" and profile["is_owner"] and profile["room_id"] == PROFILE_ROOM
+    assert chosen(f"https://matrix.to/#/{PROFILE_ROOM}?via=example.org").json() == profile
+    assert chosen(WIDGET_ROOM).json()["kind"] == "unmanaged"
+    assert chosen("!other:example.org").status_code == 403
+    assert chosen("nothing").status_code == 400 and chosen("!a/../../x:example.org").status_code == 400
+    assert env.client.get("/widget/api/room", params={"room": PROFILE_ROOM}).status_code == 401

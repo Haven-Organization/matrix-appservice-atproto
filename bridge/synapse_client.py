@@ -308,6 +308,11 @@ class SynapseClient:
             as_user_id=as_user_id,
         )
 
+    async def resolve_room_alias(self, alias: str) -> str:
+        """The room ID an alias points to."""
+        result = await self._request("GET", f"/_matrix/client/v3/directory/room/{quote(alias, safe='')}")
+        return str(result["room_id"])
+
     async def get_room_state(
         self, room_id: str, event_type: str, state_key: str = "", *, as_user_id: str
     ) -> dict[str, Any] | None:

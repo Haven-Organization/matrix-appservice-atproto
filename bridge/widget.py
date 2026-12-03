@@ -4,15 +4,16 @@ page any widget-capable client can show in a room. Modelled on
 matrix-appservice-activitypub's.
 
 Nothing the page's URL says is trusted (a client fills in
-``$matrix_user_id``/``$matrix_room_id``, but anyone can write a URL). The
+``$matrix_user_id``, but anyone can write a URL). The
 page instead asks its client for a Matrix OpenID token, which the
 homeserver itself vouches for (``SynapseClient.verify_openid_token``), and
 gets a short-lived session for that user. Every ``/widget/api/*`` action
-needs that session (``Authorization: Bearer <session>``), and works only in
-a room the user is joined to.
+needs that session (``Authorization: Bearer <session>``). The page is the
+same wherever it is opened; what is about a room asks the user to choose
+one, which they have to be joined to.
 
 Each action runs the same ``bridge.commands`` handler the command does --
-same checks, and the same notice in the room as its answer. The page only
+same checks, and the same notice as its answer. The page only
 shows state and triggers those; it holds no bridge logic of its own.
 """
 
@@ -65,7 +66,7 @@ from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space
 from bridge.synapse_client import SynapseError
 from bridge import widget_outsiders
-from bridge.widget_answers import AnsweringRoute, asked_by, needs_room
+from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
 from bridge.widget_ui import Page, build_page, font_response
 
@@ -93,7 +94,7 @@ async def require_local_user(request: Request) -> None:
         raise HTTPException(403, f"This is only for users of {server}.")
 
 
-# About the room they are run in, or asked to be confirmed there.
+# About the room they name, which the user chose.
 _ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in (
     "replace_room", "backfill", "link_profile", "unlink_profile", "delete_profile",
 ))
@@ -154,19 +155,22 @@ def _session_user(request: Request) -> str:
 
 
 async def _room_member(request: Request, room_id: str) -> str:
-    """The session's user, provided they are joined to ``room_id``, if
-    there is one: a widget opened on its own has none."""
+    """The session's user, provided they are joined to ``room_id``, a room
+    they chose, if there is one."""
     user = _session_user(request)
     if not room_id:
         return user
+    if room_in(room_id) != room_id:
+        raise HTTPException(400, "That isn't a room.")
+    bot = bot_mxid(request.app.state.config)
     try:
         member = await request.app.state.synapse.get_room_state(
-            room_id, "m.room.member", user, as_user_id=bot_mxid(request.app.state.config)
+            room_id, "m.room.member", user, as_user_id=bot
         )
     except SynapseError:
         member = None
     if (member or {}).get("membership") != "join":
-        raise HTTPException(403, "You need to be in this room to use the widget here.")
+        raise HTTPException(403, f"You and {bot} both need to be in that room.")
     return user
 
 
@@ -175,8 +179,8 @@ async def _json(request: Request) -> dict[str, Any]:
         body = await request.json()
     except ValueError:
         body = None
-    if not isinstance(body, dict) or not isinstance(body.get("room_id"), str):
-        raise HTTPException(400, "room_id is required")
+    if not isinstance(body, dict) or not isinstance(body.get("room_id", ""), str):
+        raise HTTPException(400, "That isn't a request.")
     return body
 
 
@@ -250,14 +254,38 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
 
 
 @router.get("/widget/api/context")
-async def widget_context(request: Request, room_id: str) -> JSONResponse:
-    user = await _room_member(request, room_id)
+async def widget_context(request: Request) -> JSONResponse:
+    user = _session_user(request)
     app = request.app
     config = app.state.config
     repository = app.state.repository
     own = await repository.get_account_for_user(user)
 
-    room: dict[str, Any] = {"kind": "unmanaged" if room_id else "none"}
+    return JSONResponse(
+        {
+            "matrix_user_id": user,
+            "is_admin": _bearer(request) not in _outsiders and await is_admin(app, user),
+            "has_profile": own is not None,
+            "has_profile_room": own is not None and bool(own.profile_room_id),
+            "can_import": await may_import(app, user),
+            "profile": await _default_profile(request, user, own),
+            "own_handle": app.state.pds.handle_of(own) if own is not None else None,
+            "domain": config.bridge.domain,
+            "backfill_default_count": config.atproto.follow_backfill_count,
+            "command_prefix": config.appservice.command_prefix,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _room_details(request: Request, user: str, room_id: str) -> dict[str, Any]:
+    """What a room is to the bridge, for the actions there are for it."""
+    app = request.app
+    config = app.state.config
+    repository = app.state.repository
+    own = await repository.get_account_for_user(user)
+
+    room: dict[str, Any] = {"kind": "unmanaged"}
     profile_account = await repository.get_account_for_profile_room(room_id)
     remote = await repository.get_remote_account_for_room(room_id)
     chat = await repository.get_chat_room_for_room(room_id)
@@ -297,21 +325,52 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
         room = {"kind": "notifications", "is_owner": owner == user}
     elif (owner := await repository.get_space_owner(room_id)) is not None:
         room = {"kind": "space", "is_owner": owner == user}
+    return room
 
+
+@router.get("/widget/api/rooms")
+async def widget_rooms(request: Request) -> JSONResponse:
+    """The bridged rooms the user can choose from, for what is about one.
+    Whether they are in it is checked once it is chosen."""
+    user = _session_user(request)
+    repository = request.app.state.repository
+    own = await repository.get_account_for_user(user)
+    rooms: list[dict[str, str]] = []
+    if own is not None and own.profile_room_id:
+        rooms.append({"room_id": own.profile_room_id, "name": f"@{request.app.state.pds.handle_of(own)}", "kind": "Your profile"})
+    notifications = await repository.get_notifications_room(user)
+    if notifications:
+        rooms.append({"room_id": notifications, "name": "Notifications", "kind": "Notifications"})
+    if own is not None:
+        for chat in await repository.list_chat_rooms(own.did):
+            other = await repository.get_remote_account(chat.remote_did)
+            rooms.append({"room_id": chat.room_id, "name": f"@{other.handle}" if other else chat.remote_did, "kind": "Chat"})
+        for remote in await repository.list_follows(own.did):
+            rooms.append({"room_id": remote.room_id, "name": f"@{remote.handle}", "kind": "Account you follow"})
+    return JSONResponse({"rooms": rooms}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/widget/api/room")
+async def widget_room(request: Request, room: str) -> JSONResponse:
+    """A room the user chose, by its ID, address or a link to it."""
+    _session_user(request)
+    app = request.app
+    room_id = room_in(room)
+    if room_id is None:
+        raise HTTPException(400, "That isn't a room's ID, address or link.")
+    if room_id.startswith("#"):
+        try:
+            room_id = await app.state.synapse.resolve_room_alias(room_id)
+        except SynapseError as exc:
+            raise HTTPException(404, "There is no room with that address.") from exc
+    user = await _room_member(request, room_id)
+    try:
+        named = await app.state.synapse.get_room_state(room_id, "m.room.name", as_user_id=bot_mxid(app.state.config))
+    except SynapseError:
+        named = None
+    details = await _room_details(request, user, room_id)
     return JSONResponse(
-        {
-            "matrix_user_id": user,
-            "is_admin": _bearer(request) not in _outsiders and await is_admin(app, user),
-            "has_profile": own is not None,
-            "has_profile_room": own is not None and bool(own.profile_room_id),
-            "can_import": await may_import(app, user),
-            "profile": await _default_profile(request, user, own),
-            "own_handle": app.state.pds.handle_of(own) if own is not None else None,
-            "domain": config.bridge.domain,
-            "backfill_default_count": config.atproto.follow_backfill_count,
-            "command_prefix": config.appservice.command_prefix,
-            "room": room,
-        },
+        {**details, "room_id": room_id, "name": str((named or {}).get("name") or "") or details.get("display_name") or room_id},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -329,8 +388,8 @@ async def widget_following(request: Request) -> JSONResponse:
 # -- actions ----------------------------------------------------------------------
 #
 # Each answers {"ok": true} whatever the handler decided: the page reloads
-# its context afterwards, and the handler's notice in the room says what
-# happened, exactly as if the command had been typed.
+# its context afterwards, and shows what the bot would have said
+# (bridge.widget_answers).
 
 
 async def _dispatch(request: Request, room_id: str, handler, /, **kwargs: Any) -> JSONResponse:
@@ -346,31 +405,31 @@ async def _dispatch(request: Request, room_id: str, handler, /, **kwargs: Any) -
 @router.post("/widget/api/follow")
 async def widget_follow(request: Request) -> JSONResponse:
     body = await _json(request)
-    return await _dispatch(request, body["room_id"], _handle_follow, argument=_handle_argument(body))
+    return await _dispatch(request, "", _handle_follow, argument=_handle_argument(body))
 
 
 @router.post("/widget/api/unfollow")
 async def widget_unfollow(request: Request) -> JSONResponse:
     body = await _json(request)
-    return await _dispatch(request, body["room_id"], _handle_unfollow, argument=_handle_argument(body))
+    return await _dispatch(request, "", _handle_unfollow, argument=_handle_argument(body))
 
 
 @router.post("/widget/api/block")
 async def widget_block(request: Request) -> JSONResponse:
     body = await _json(request)
-    return await _dispatch(request, body["room_id"], _handle_block, argument=_handle_argument(body), block=True)
+    return await _dispatch(request, "", _handle_block, argument=_handle_argument(body), block=True)
 
 
 @router.post("/widget/api/unblock")
 async def widget_unblock(request: Request) -> JSONResponse:
     body = await _json(request)
-    return await _dispatch(request, body["room_id"], _handle_block, argument=_handle_argument(body), block=False)
+    return await _dispatch(request, "", _handle_block, argument=_handle_argument(body), block=False)
 
 
 @router.post("/widget/api/chat")
 async def widget_chat(request: Request) -> JSONResponse:
     body = await _json(request)
-    return await _dispatch(request, body["room_id"], _handle_chat, argument=_handle_argument(body))
+    return await _dispatch(request, "", _handle_chat, argument=_handle_argument(body))
 
 
 @router.post("/widget/api/import")
@@ -381,7 +440,7 @@ async def widget_import(request: Request) -> JSONResponse:
     from bridge.widget_browse import resolve_post_reference
 
     body = await _json(request)
-    user = await _room_member(request, body["room_id"])
+    user = _session_user(request)
     if not await may_import(request.app, user):
         raise HTTPException(403, import_needs_profile(request.app.state.config))
     url = body.get("url")
@@ -407,14 +466,14 @@ async def widget_import_follows_from(request: Request) -> JSONResponse:
     body = await _json(request)
     if not _handle_argument(body):
         raise HTTPException(400, "handle is required")
-    return await _dispatch(request, body["room_id"], _handle_import_follows, argument=_handle_argument(body), content={})
+    return await _dispatch(request, "", _handle_import_follows, argument=_handle_argument(body), content={})
 
 
 @router.post("/widget/api/import_follows")
-async def widget_import_follows(request: Request, room_id: str) -> JSONResponse:
+async def widget_import_follows(request: Request) -> JSONResponse:
     """Like replying ``import follows`` to an uploaded file, but the page
     hands over the file itself."""
-    user = await _room_member(request, room_id)
+    user = _session_user(request)
     own = await request.app.state.repository.get_account_for_user(user)
     if own is None:
         raise HTTPException(400, "You need a Bluesky identity before importing follows.")
@@ -424,11 +483,11 @@ async def widget_import_follows(request: Request, room_id: str) -> JSONResponse:
             400, "That file doesn't list any Bluesky accounts -- expected one handle, DID or bsky.app profile link per line."
         )
     await notice(
-        request, room_id,
+        request, "",
         f"Importing {len(references)} follows -- this can take a while (each new account gets its own room). "
-        "I'll post a summary here when it's done.",
+        "I'll post a summary in your Notifications Room when it's done.",
     )
-    run_in_background(request.app, run_follows_import(request, account=own, room_id=room_id, references=references))
+    run_in_background(request.app, run_follows_import(request, account=own, room_id="", references=references))
     return JSONResponse({"ok": True, "count": len(references)})
 
 
@@ -442,8 +501,7 @@ async def widget_backfill(request: Request) -> JSONResponse:
 
 @router.post("/widget/api/create_profile")
 async def widget_create_profile(request: Request) -> JSONResponse:
-    body = await _json(request)
-    return await _dispatch(request, body["room_id"], _handle_create_profile)
+    return await _dispatch(request, "", _handle_create_profile)
 
 
 async def _danger(request: Request, action: str) -> JSONResponse:
@@ -987,7 +1045,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
   "use strict";
   const params = new URLSearchParams(location.search);
   const widgetId = params.get("widgetId") || "";
-  const roomId = params.get("matrix_room_id") || "";
   const theme = params.get("theme") || "";
   if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
   else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
@@ -1126,7 +1183,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     let data = {};
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) throw new Error(errorMessage(data, res.status));
-    // Without a room, what the bot would have said there; after any "Done."
+    // What the bot says of it, after any "Done."
     if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
     return data;
   }
@@ -1228,7 +1285,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function doAction(path, body, busyBtn) {
     if (busyBtn) busyBtn.disabled = true;
     try {
-      await api(path, { method: "POST", body: Object.assign({ room_id: roomId }, body || {}) });
+      await api(path, { method: "POST", body: body || {} });
       toast("Done.", true);
       await loadContext();
     } catch (e) {
@@ -1341,7 +1398,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   function importPost(post, btn, onDone) {
     if (btn) btn.disabled = true;
-    api("/widget/api/import", { method: "POST", body: { url: post.uri, room_id: roomId } })
+    api("/widget/api/import", { method: "POST", body: { url: post.uri } })
       .then((data) => {
         toast("Imported.", true);
         post.already_imported = true;
@@ -1760,8 +1817,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
           const handle = handleInput.value.trim();
           if (!handle) { toast("Enter a handle first.", false); return; }
           e.target.disabled = true;
-          api("/widget/api/import_follows_from", { method: "POST", body: { room_id: roomId, handle: handle } })
-            .then(() => { toast("Importing. A summary will be posted in this room when it's done.", true); closeModal(); })
+          api("/widget/api/import_follows_from", { method: "POST", body: { handle: handle } })
+            .then(() => { toast("Importing. A summary will be posted in your Notifications Room when it's done.", true); closeModal(); })
             .catch((err) => toast(err.message, false))
             .finally(() => { e.target.disabled = false; });
         }),
@@ -1774,10 +1831,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
           if (!file) { toast("Choose a file first.", false); return; }
           e.target.disabled = true;
           try {
-            const result = await api("/widget/api/import_follows?room_id=" + encodeURIComponent(roomId), {
+            const result = await api("/widget/api/import_follows", {
               method: "POST", headers: { "Content-Type": "text/plain" }, raw: file,
             });
-            toast("Importing " + result.count + " follows. A summary will be posted in this room when it's done.", true);
+            toast("Importing " + result.count + " follows. A summary will be posted in your Notifications Room when it's done.", true);
             closeModal();
           } catch (err) {
             toast(err.message, false);
@@ -1863,7 +1920,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       extra.push(el("a", { href: s.url, target: "_blank", rel: "noopener", text: "View on Bluesky" }));
       page.appendChild(profileHeader({
         banner: s.banner_url,
-        onBanner: s.room_id ? (file) => afterUpload(uploadImage("/widget/api/upload_banner?room_id=" + encodeURIComponent(roomId), file), "Banner") : null,
+        onBanner: s.room_id ? (file) => afterUpload(uploadImage("/widget/api/upload_banner?room_id=" + encodeURIComponent(s.room_id), file), "Banner") : null,
         avatar: s.avatar_url,
         onAvatar: s.room_id ? (file) => afterUpload(uploadImage("/widget/api/upload_avatar", file), "Avatar") : null,
         name: s.display_name || s.handle, handle: "@" + s.handle, bio: s.bio_html, extra: extra,
@@ -1913,7 +1970,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
     function profileAction(path, p, btn) {
       if (btn) btn.disabled = true;
-      return api(path, { method: "POST", body: { room_id: roomId, handle: p.handle || p.did } })
+      return api(path, { method: "POST", body: { handle: p.handle || p.did } })
         .then(() => { toast("Done.", true); return refresh(); })
         .catch((e) => toast(e.message, false))
         .finally(() => { if (btn) btn.disabled = false; });
@@ -2033,7 +2090,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           } else {
             actionBtn = plainButton("Rejoin", (e) => {
               e.target.disabled = true;
-              api("/widget/api/rejoin_room", { method: "POST", body: { kind: row.kind, room_id: roomId } })
+              api("/widget/api/rejoin_room", { method: "POST", body: { kind: row.kind } })
                 .then(() => { toast("Invited, check your rooms.", true); load(); })
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             });
@@ -2111,10 +2168,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGeneralSettings(app) {
-    renderThisRoomSection(app);
     renderSourcesCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
+    renderRoomsCard(app);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Follows" }),
       el("div", { class: "sub", text: "Bring over who you follow from another Bluesky account, or from a file." }),
@@ -2125,109 +2182,52 @@ _PAGE = Page(build_page(r"""<!doctype html>
     ]));
   }
 
-  // What can be done in the room the widget is in: each action applies to
-  // this room, and answers in it like its command does.
-  function renderThisRoomSection(app) {
-    const kind = ctx.room.kind;
-    const r = ctx.room;
-    if (kind === "profile") {
-      const card = el("div", { class: "section" }, [el("h2", { text: "This room: " + (r.is_owner ? "your profile" : "@" + r.handle + "'s profile") })]);
-      if (r.is_owner) {
-        card.appendChild(el("div", { class: "row" }, [
-          plainButton("Replace this room", withConfirm(
-            "Create a fresh Profile Room and retire this one?",
-            (btn) => doAction("/widget/api/replace_room", {}, btn)
-          )),
-          dangerButton("Unlink profile", withConfirm(
-            "Detach this room from your Bluesky identity? Nothing posted here is published until you link a room again.",
-            (btn) => doAction("/widget/api/unlink_profile", {}, btn)
-          )),
-          dangerButton("Delete profile", withConfirm(
-            "Start deleting your Bluesky identity? You confirm it in the room itself.",
-            (btn) => api("/widget/api/delete_profile", { method: "POST", body: { room_id: roomId } })
-              .then(() => toast("Check the room: reply \"confirm\" to the bot's message there to go ahead.", true))
-              .catch((err) => toast(err.message, false))
-              .finally(() => { btn.disabled = false; })
-          )),
-        ]));
-      } else {
-        card.appendChild(el("div", { class: "row" }, [
-          plainButton("View profile", () => openAccountProfile(r.did)),
-        ]));
-      }
-      app.appendChild(card);
-    } else if (kind === "remote") {
-      const card = el("div", { class: "section" }, [
-        el("h2", { text: "This room: " + (r.display_name || "@" + r.handle) }),
-        el("div", { class: "row" }, [
-          plainButton("View full profile", () => openAccountProfile(r.did)),
-          r.is_following ? badge("Following", true) : null,
-        ].filter(Boolean)),
-      ]);
-      if (ctx.has_profile) {
-        const backfillRow = el("div", { class: "row" }, [
-          primaryButton("Backfill latest " + ctx.backfill_default_count + " posts", (e) => doAction("/widget/api/backfill", {}, e.target)),
-        ]);
+  // What is about a room, in one the user chooses: everything else is the
+  // same wherever the widget is opened.
+  const rooms = roomChooser({ api: api, reload: () => loadContext(), render: () => render() });
+
+  function renderRoomsCard(app) {
+    app.appendChild(rooms.card("Bring in older posts, replace a room, or link or unlink your Profile Room. The bot answers in the room.", (r, card) => {
+      const row = (buttons) => card.appendChild(el("div", { class: "row" }, buttons));
+      const act = (path, body) => (btn) => rooms.action(path, body, btn);
+      const clicked = (path, body) => (e) => rooms.action(path, body && body(), e.target);
+      const replace = (question) => plainButton("Replace room", withConfirm(question, act("/widget/api/replace_room")));
+      if (r.kind === "profile") {
+        if (r.is_owner) {
+          card.appendChild(el("div", { class: "sub", text: "Your profile." }));
+          row([
+            replace("Create a fresh Profile Room and retire this one?"),
+            dangerButton("Unlink profile", withConfirm("Detach this room from your Bluesky identity? Nothing posted there is published until you link a room again.", act("/widget/api/unlink_profile"))),
+            dangerButton("Delete profile", withConfirm("Start deleting your Bluesky identity? You confirm it by replying \"confirm\" to the bot in the room.", act("/widget/api/delete_profile"))),
+          ]);
+        } else row([plainButton("View profile", () => openAccountProfile(r.did))]);
+      } else if (r.kind === "remote") {
+        row([plainButton("View full profile", () => openAccountProfile(r.did)), r.is_following ? badge("Following", true) : null].filter(Boolean));
+        if (!ctx.has_profile) return;
+        const backfill = [primaryButton("Backfill latest " + ctx.backfill_default_count + " posts", clicked("/widget/api/backfill"))];
         if (ctx.is_admin) {
-          const countInput = el("input", { type: "number", min: "1", placeholder: "custom count" });
-          backfillRow.appendChild(countInput);
-          backfillRow.appendChild(plainButton("Backfill custom amount", (e) =>
-            doAction("/widget/api/backfill", { count: parseInt(countInput.value || "0", 10) }, e.target)));
-          backfillRow.appendChild(plainButton("Replace this room", withConfirm(
-            "Create a fresh room for @" + r.handle + " and retire this one?",
-            (btn) => doAction("/widget/api/replace_room", {}, btn)
-          )));
+          const count = el("input", { type: "number", min: "1", placeholder: "custom count" });
+          backfill.push(count, plainButton("Backfill custom amount", clicked("/widget/api/backfill", () => ({ count: parseInt(count.value || "0", 10) }))));
+          backfill.push(replace("Create a fresh room for @" + r.handle + " and retire this one?"));
         }
-        card.appendChild(backfillRow);
+        row(backfill);
+      } else if (r.kind === "chat") {
+        card.appendChild(el("div", { class: "sub", text: "A chat" + (r.handle ? " with @" + r.handle : "") + "." }));
+        row([plainButton("View their profile", () => openAccountProfile(r.did)), r.is_owner ? replace("Create a fresh room for this chat and retire this one?") : null].filter(Boolean));
+      } else if (r.kind === "notifications") {
+        if (r.is_owner) row([replace("Create a fresh notifications room and retire this one?")]);
+      } else if (r.kind === "space") {
+        card.appendChild(el("div", { class: "sub", text: "Your space: it holds every room the bridge manages for you." }));
+      } else if (ctx.has_profile_room) {
+        card.appendChild(el("div", { class: "sub", text: "The bridge has nothing to do with this room." }));
+      } else {
+        card.appendChild(el("div", { class: "sub", text: "You can make it your Profile Room: what you post there is then published on Bluesky, and its name, topic and avatar become your profile's." }));
+        row([plainButton("Make it my Profile Room", withConfirm(
+          "Make this room your Bluesky profile? Everything you post there from then on is published publicly." +
+            (ctx.has_profile ? "" : " A Bluesky identity is also created and registered for you, publicly and permanently."),
+          act("/widget/api/link_profile")))]);
       }
-      app.appendChild(card);
-    } else if (kind === "chat") {
-      const card = el("div", { class: "section" }, [el("h2", { text: "This room: Chat" + (r.handle ? " with @" + r.handle : "") })]);
-      if (r.is_owner) {
-        card.appendChild(el("div", { class: "row" }, [
-          plainButton("Replace this room", withConfirm(
-            "Create a fresh room for this chat and retire this one?",
-            (btn) => doAction("/widget/api/replace_room", {}, btn)
-          )),
-          dangerButton("Block", withConfirm(
-            "Block this account?",
-            (btn) => doAction("/widget/api/block", { handle: r.did }, btn)
-          )),
-        ]));
-      }
-      app.appendChild(card);
-    } else if (kind === "notifications") {
-      const card = el("div", { class: "section" }, [
-        el("h2", { text: "This room: Notifications" }),
-        el("div", { class: "sub", text: "Where you hear about follows, likes, reposts, replies, mentions and quotes on Bluesky." }),
-      ]);
-      if (r.is_owner) {
-        card.appendChild(el("div", { class: "row" }, [
-          plainButton("Replace this room", withConfirm(
-            "Create a fresh notifications room and retire this one?",
-            (btn) => doAction("/widget/api/replace_room", {}, btn)
-          )),
-        ]));
-      }
-      app.appendChild(card);
-    } else if (kind === "space") {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room: your space" }),
-        el("div", { class: "sub", text: "Holds every room the bridge manages for you." }),
-      ]));
-    } else if (kind !== "none" && !ctx.has_profile_room) {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room" }),
-        el("div", { class: "sub", text: "You can make it your Profile Room: what you post here is then published on Bluesky, and its name, topic and avatar become your profile's." }),
-        el("div", { class: "row" }, [
-          plainButton("Make this my Profile Room", withConfirm(
-            "Make this room your Bluesky profile? Everything you post here from then on is published publicly." +
-              (ctx.has_profile ? "" : " A Bluesky identity is also created and registered for you, publicly and permanently."),
-            (btn) => doAction("/widget/api/link_profile", {}, btn)
-          )),
-        ]),
-      ]));
-    }
+    }));
   }
 
   // -- Admin -----------------------------------------------------------------
@@ -2482,7 +2482,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   async function loadContext() {
     const first = !ctx;
-    ctx = await api("/widget/api/context?room_id=" + encodeURIComponent(roomId));
+    ctx = await api("/widget/api/context");
     contextKnown();
     rememberHints();
     loadIdentityState();

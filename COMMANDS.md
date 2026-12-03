@@ -256,7 +256,7 @@ Blocking, refilling rooms, and other things almost nobody needs day to day.
 
 **Syntax:** `]widget`, run in whatever room should get it.
 
-**What it does:** Adds the bridge's room widget: buttons for most of the commands here, suited to the kind of room it's in. See [Widget vs. commands](#widget-vs-commands).
+**What it does:** Adds the bridge's room widget: buttons for most of the commands here, the same in whatever room it's in. See [Widget vs. commands](#widget-vs-commands).
 
 **Who can run it:** Any local user, in any room the bot is in and may change the settings of.
 
