@@ -60,3 +60,10 @@ def test_only_the_pages_own_scripts_run(client) -> None:
     digest = base64.b64encode(hashlib.sha256(inline.encode()).digest()).decode()
     assert f"script-src 'self' 'sha256-{digest}';" in policy and "default-src 'none'" in policy
     assert not re.search(r"\son\w+=", page.text)
+
+
+def test_the_sidebar_shows_before_the_script_has_loaded(client) -> None:
+    page = client.get("/widget").text
+    nav = re.search(r'<div id="sidebar-nav">(.*?)</div>', page, re.DOTALL).group(1)
+    assert re.findall(r'<span class="label">([^<]+)</span>', nav) == ["Home", "Profile", "Settings"]
+    assert nav.count("<path d=") >= 3 and nav.count(' class="nav-item active"') == 1

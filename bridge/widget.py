@@ -2568,4 +2568,5 @@ _PAGE = Page(build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""").replace("/*DIRECT_JS*/", _DIRECT_FILE.read_text(encoding="utf-8")).replace("/*HLS_VERSION*/", _HLS_VERSION))
+""").replace("/*DIRECT_JS*/", _DIRECT_FILE.read_text(encoding="utf-8")).replace("/*HLS_VERSION*/", _HLS_VERSION),
+             nav=[("public", "Home"), ("user-profile-solid", "Profile"), ("settings", "Settings")])
