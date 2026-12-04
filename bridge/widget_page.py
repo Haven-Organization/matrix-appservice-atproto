@@ -503,7 +503,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // -- Home: Bluesky feeds --------------------------------------------------------
 
   function importPost(post, btn, onDone) {
-    if (btn) btn.disabled = true;
+    postActionBusy(btn, true);
     api("/widget/api/import", { method: "POST", body: { url: post.uri } })
       .then((data) => {
         toast("Imported.", true);
@@ -514,7 +514,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (onDone) onDone();
       })
       .catch((e) => { toast(e.message, false); })
-      .finally(() => { if (btn) btn.disabled = false; });
+      .finally(() => postActionBusy(btn, false));
   }
 
   // A card that re-renders itself in place after an import, wherever it sits.
