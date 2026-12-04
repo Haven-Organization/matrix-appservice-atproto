@@ -490,7 +490,7 @@ def test_deleting_one_identity_keeps_the_others(env):
     assert run(env.repository.get_handle_claim("work")) is None
 
 
-def test_describe_server_lists_every_domain(tmp_path):
+def test_describe_server_lists_the_domains_of_its_address(tmp_path):
     from bridge.atproto.xrpc import router as xrpc_router
 
     config = make_config(tmp_path)
@@ -498,5 +498,9 @@ def test_describe_server_lists_every_domain(tmp_path):
     app.include_router(xrpc_router)
     app.state.config = config
     app.state.handle_policy = build_handle_domains(config)
-    answer = TestClient(app).get("/xrpc/com.atproto.server.describeServer", headers={"host": "pds.example.org"}).json()
-    assert answer["availableUserDomains"] == [".example.org", ".example.com"]
+    client = TestClient(app)
+    answer = client.get("/xrpc/com.atproto.server.describeServer", headers={"host": "pds.example.org"}).json()
+    assert answer["availableUserDomains"] == [".example.org"]
+    # The additional domain's own address is the PDS of its accounts.
+    answer = client.get("/xrpc/com.atproto.server.describeServer", headers={"host": "bridge.example.com"}).json()
+    assert answer["availableUserDomains"] == [".example.com"]

@@ -177,10 +177,11 @@ async def _build_embed(
     # record is built, so it is not kept here.
     await repository.publish_media(PublishedMedia(mxc, event_id))
     server_name, _, media_id = mxc.removeprefix("mxc://").partition("/")
+    base = request.app.state.pds.hosting_base_url(account)  # the address hosting this account
     return {
         "$type": EXTERNAL_EMBED_TYPE,
         "external": {
-            "uri": f"{config.bridge.public_base_url}/media/{quote(server_name, safe='')}/{quote(media_id, safe='')}",
+            "uri": f"{base}/media/{quote(server_name, safe='')}/{quote(media_id, safe='')}",
             "description": f"{mime_type} · {format_size(len(data))}",
         },
     }

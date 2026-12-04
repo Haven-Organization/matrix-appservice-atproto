@@ -104,6 +104,7 @@ class Pds:
         self._locks: dict[str, asyncio.Lock] = {}
         self._last_crawl_request = 0.0
         self._crawl_task: asyncio.Task | None = None
+        firehose.set_host_resolver(self.hosting_base_url)
 
     def _lock_for(self, did: str) -> asyncio.Lock:
         """Serializes writes to one repository: a commit is built from the
@@ -126,20 +127,56 @@ class Pds:
         """A fresh timestamp-ordered record key."""
         return self._clock.next()
 
+    # -- which address hosts which account ------------------------------------
+
+    def base_urls(self) -> list[str]:
+        """Every address this bridge serves a PDS at, the primary first:
+        ``bridge.public_base_url`` and each additional domain's."""
+        return [self._public_base_url, *self._handle_policy.additional_base_urls]
+
+    def expected_base_url(self, label: str) -> str:
+        """The PDS address an account with the stored label ``label`` is
+        given when created: its additional domain's own, else the primary."""
+        return self._handle_policy.base_url_for(label) or self._public_base_url
+
+    def hosting_base_url(self, account: Account) -> str:
+        """The address that serves ``account`` (its repository, records,
+        blobs and firehose events): the one its identity was registered
+        with, if this bridge still serves that address, else the one it
+        would be given now. Every other address treats it as unknown."""
+        registered = registered_endpoint(account)
+        if registered is not None and registered in self.base_urls():
+            return registered
+        return self.expected_base_url(account.label)
+
+    async def hosted_base_urls(self) -> list[str]:
+        """The primary address and every other one hosting an account."""
+        bases = [self._public_base_url]
+        for account in await self._repository.list_accounts():
+            base = self.hosting_base_url(account)
+            if base not in bases:
+                bases.append(base)
+        return bases
+
     async def request_crawl(self) -> dict[str, str]:
-        """Ask each configured relay to subscribe to this PDS's firehose.
-        Needed once for a relay to learn the PDS exists; harmless to repeat.
-        Returns each relay's answer, for the operator to read."""
-        hostname = urlsplit(self._public_base_url).hostname
+        """Ask each configured relay to subscribe to this PDS's firehose,
+        once for each address hosting accounts (each is a PDS of its own
+        to the network). Needed once for a relay to learn the PDS exists;
+        harmless to repeat. Returns each relay's answer, for the operator
+        to read, keyed by relay (with the hostname after it for any
+        address but the primary)."""
         results: dict[str, str] = {}
-        for relay in self._relays:
-            try:
-                response = await self._http_client.post(
-                    f"{relay}/xrpc/com.atproto.sync.requestCrawl", json={"hostname": hostname}
-                )
-                results[relay] = f"HTTP {response.status_code} {response.text[:200]}".strip()
-            except httpx.HTTPError as exc:
-                results[relay] = f"failed: {exc!r}"
+        for base in await self.hosted_base_urls():
+            hostname = urlsplit(base).hostname
+            for relay in self._relays:
+                key = relay if base == self._public_base_url else f"{relay} ({hostname})"
+                try:
+                    response = await self._http_client.post(
+                        f"{relay}/xrpc/com.atproto.sync.requestCrawl", json={"hostname": hostname}
+                    )
+                    results[key] = f"HTTP {response.status_code} {response.text[:200]}".strip()
+                except httpx.HTTPError as exc:
+                    results[key] = f"failed: {exc!r}"
         return results
 
     def nudge_relays(self) -> None:
@@ -164,15 +201,17 @@ class Pds:
 
         self._crawl_task = asyncio.create_task(run())
 
-    async def accounts_on_other_endpoint(self) -> list[tuple[Account, str]]:
+    async def accounts_on_other_endpoint(self) -> list[tuple[Account, str, str]]:
         """Accounts whose identity was registered pointing at a PDS URL
-        other than the configured one, with that URL. Their DID documents
-        still send the network to the old address."""
+        other than the one configured for their domain, with that URL and
+        the configured one. Their DID documents still send the network to
+        the old address."""
         mismatched = []
         for account in await self._repository.list_accounts():
-            endpoint = json.loads(account.genesis_operation)["services"]["atproto_pds"]["endpoint"]
-            if endpoint != self._public_base_url:
-                mismatched.append((account, endpoint))
+            endpoint = registered_endpoint(account)
+            expected = self.expected_base_url(account.label)
+            if endpoint is not None and endpoint != expected:
+                mismatched.append((account, endpoint, expected))
         return mismatched
 
     # -- accounts -----------------------------------------------------------
@@ -220,7 +259,7 @@ class Pds:
                     rotation_keys=[rotation_key.did_key()],
                     signing_key=signing_key.did_key(),
                     handle=self._handle_policy.handle_for_label(claim.label),
-                    pds_endpoint=self._public_base_url,
+                    pds_endpoint=self.expected_base_url(claim.label),
                 ),
                 rotation_key,
             )
@@ -565,6 +604,20 @@ class Pds:
                 }
             ],
             "service": [
-                {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": self._public_base_url}
+                {
+                    "id": "#atproto_pds",
+                    "type": "AtprotoPersonalDataServer",
+                    "serviceEndpoint": self.hosting_base_url(account),
+                }
             ],
         }
+
+
+def registered_endpoint(account: Account) -> str | None:
+    """The PDS address ``account``'s identity was registered with (what
+    its DID document names), or ``None`` if its operation doesn't say."""
+    try:
+        endpoint = json.loads(account.genesis_operation)["services"]["atproto_pds"]["endpoint"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return endpoint if isinstance(endpoint, str) else None

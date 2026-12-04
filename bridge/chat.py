@@ -279,7 +279,7 @@ async def maybe_send_chat_message(request: Request, event: dict) -> bool:
         # Chat has no attachments: send a link to the file instead.
         await repository.publish_media(PublishedMedia(mxc, event_id))
         server_name, _, media_id = mxc.removeprefix("mxc://").partition("/")
-        link = f"{app.state.config.bridge.public_base_url}/media/{quote(server_name, safe='')}/{quote(media_id, safe='')}"
+        link = f"{app.state.pds.hosting_base_url(account)}/media/{quote(server_name, safe='')}/{quote(media_id, safe='')}"
         caption = body.strip() if content.get("filename") not in (None, content.get("body")) else ""
         text = f"{caption}\n{link}".strip() if caption else f"{media_filename(event)}: {link}"
     elif msgtype in ("m.text", "m.emote") and body.strip():

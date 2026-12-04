@@ -27,7 +27,7 @@ from bridge.admin_routes import router as admin_router
 from bridge.appservice_routes import router as appservice_router
 from bridge.atproto.firehose import Firehose
 from bridge.atproto.routes import router as atproto_router
-from bridge.atproto.xrpc import pds_error_handler, router as xrpc_router
+from bridge.atproto.xrpc import is_pds_path, pds_error_handler, router as xrpc_router
 from bridge.bridge_settings import effective_config
 from bridge.config import BridgeConfig
 from bridge.commands import bot_mxid
@@ -44,7 +44,7 @@ from bridge.follows import unfollow_departed
 from bridge.remote_accounts import apply_room_settings
 from bridge.room_widget import add_missing_widgets
 from bridge.widget import router as widget_router
-from bridge.additional_domains import AdditionalDomainHosts
+from bridge.additional_domains import AdditionalDomainHosts, _widget_path
 from bridge.domains import AdditionalLabelHosts, HandleDomains, build_handle_domains, refresh_grant_domains
 from bridge.widget_ui import WidgetCors
 from bridge.widget_browse import router as widget_browse_router
@@ -168,9 +168,16 @@ def build_handle_prober(http_client: httpx.AsyncClient, config: BridgeConfig) ->
     return HandleRoutingProber(http_client, config.bridge.domain) if config.handles.verify_routing else None
 
 
+def additional_domain_path(path: str) -> bool:
+    """What an additional domain's own address serves: the widget, and the
+    PDS of the accounts on that domain (see ``bridge.atproto.xrpc``)."""
+    return _widget_path(path) or is_pds_path(path)
+
+
 async def _announce_to_relays(pds: Pds, repository: BridgeRepository) -> None:
     """Once the server is accepting connections, tell the relays this PDS
-    is (back) up so they resubscribe -- pointless before any account exists."""
+    is (back) up so they resubscribe -- pointless before any account exists.
+    Each address hosting accounts is announced (see ``Pds.request_crawl``)."""
     await asyncio.sleep(_WILDCARD_SELF_CHECK_DELAY)
     if any(account.plc_registered for account in await repository.list_accounts()):
         pds.nudge_relays()
@@ -261,14 +268,14 @@ def create_app(
             plc_directory=config.atproto.plc_directory,
             relays=effective.atproto.relays,
         )
-        for account, endpoint in await app.state.pds.accounts_on_other_endpoint():
+        for account, endpoint, expected in await app.state.pds.accounts_on_other_endpoint():
             logger.warning(
-                "%s (%s) was registered with PDS endpoint %s, not the configured bridge.public_base_url %s. "
+                "%s (%s) was registered with PDS endpoint %s, not %s, the configured address of its domain. "
                 "The network will keep looking for it at the old address until its identity is updated.",
                 account.did,
                 account.matrix_user_id,
                 endpoint,
-                config.bridge.public_base_url,
+                expected,
             )
 
         for claim, rejection in await audit_handle_claims(app.state.repository, app.state.handle_policy):
@@ -319,6 +326,7 @@ def create_app(
         description="Native Matrix <-> ATProto bridge",
         lifespan=lifespan,
     )
+    app.state.additional_domain_paths = additional_domain_path
     app.add_middleware(PublicCors)
     app.add_middleware(WidgetCors)
     app.add_middleware(AdditionalDomainHosts)

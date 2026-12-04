@@ -13,6 +13,12 @@ AppViews and other servers use to fetch and verify repositories:
 There is no login or write API: nothing outside the bridge writes to a
 repository. Writes come from Matrix, through ``bridge.pds.Pds``.
 
+The bridge is one PDS per address it serves: ``bridge.public_base_url``
+and each ``bridge.additional_domains`` entry's ``public_base_url``. The
+request's ``Host`` header says which (any other host is the primary), and
+each answers only for the accounts it hosts (``Pds.hosting_base_url``):
+an account hosted at another address is not found there.
+
 Errors follow the XRPC convention: HTTP 400 (502 if Matrix can't be reached) with
 ``{"error": "<Name>", "message": "..."}`` (see ``pds_error_handler``).
 """
@@ -26,11 +32,13 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
+from starlette.requests import HTTPConnection
 
 from bridge.atproto import cbor, lexjson
 from bridge.atproto.cid import CID
 from bridge.atproto.firehose import encode_error_frame
 from bridge.pds import Pds, PdsError
+from bridge.repository import Account
 from bridge.synapse_client import SynapseError
 
 router = APIRouter()
@@ -46,8 +54,41 @@ def _pds(request: Request) -> Pds:
     return request.app.state.pds
 
 
-def _pds_host(request: Request) -> str:
-    return urlsplit(request.app.state.config.bridge.public_base_url).hostname or ""
+def _request_host(connection: HTTPConnection) -> str:
+    return connection.headers.get("host", "").split(":", 1)[0].lower()
+
+
+def _own_base_url(connection: HTTPConnection) -> str | None:
+    """The PDS address (base URL) the request was addressed to, or
+    ``None`` if its host is none of this bridge's addresses."""
+    bridge = connection.app.state.config.bridge
+    host = _request_host(connection)
+    for base in (bridge.public_base_url, *(entry.public_base_url for entry in bridge.additional_domains)):
+        if urlsplit(base).hostname == host:
+            return base
+    return None
+
+
+def _base_url(connection: HTTPConnection) -> str:
+    """The PDS address answering this request: the one its host names,
+    else the primary."""
+    return _own_base_url(connection) or connection.app.state.config.bridge.public_base_url
+
+
+def is_pds_path(path: str) -> bool:
+    """Whether ``path`` is part of the PDS's public surface, served on
+    every address of the bridge (see ``app.state.additional_domain_paths``)."""
+    return path.startswith(("/xrpc/", "/media/")) or path == "/.well-known/did.json"
+
+
+async def _hosted_repo(request: Request, identifier: str) -> Account:
+    """The account a ``repo``/``did`` parameter names, if the address this
+    request reached hosts it."""
+    pds = _pds(request)
+    account = await pds.resolve_repo(identifier)
+    if pds.hosting_base_url(account) != _base_url(request):
+        raise PdsError("RepoNotFound", f"Could not find repo: {identifier}")
+    return account
 
 
 @router.get("/xrpc/_health")
@@ -57,12 +98,14 @@ async def health() -> dict:
 
 @router.get("/.well-known/did.json")
 async def server_did_document(request: Request) -> dict:
-    """The PDS's own ``did:web`` identity (what ``describeServer`` names).
-    Only on the PDS hostname: a did:web on a user's handle hostname would
-    be a second, conflicting identity for that user."""
-    host = _pds_host(request)
-    if request.headers.get("host", "").split(":", 1)[0].lower() != host:
+    """The PDS's own ``did:web`` identity (what ``describeServer`` names),
+    one for each address of the bridge. Only on those hostnames: a did:web
+    on a user's handle hostname would be a second, conflicting identity
+    for that user."""
+    base = _own_base_url(request)
+    if base is None:
         raise HTTPException(status_code=404)
+    host = urlsplit(base).hostname
     return {
         "@context": ["https://www.w3.org/ns/did/v1"],
         "id": f"did:web:{host}",
@@ -70,7 +113,7 @@ async def server_did_document(request: Request) -> dict:
             {
                 "id": "#atproto_pds",
                 "type": "AtprotoPersonalDataServer",
-                "serviceEndpoint": request.app.state.config.bridge.public_base_url,
+                "serviceEndpoint": base,
             }
         ],
     }
@@ -78,11 +121,15 @@ async def server_did_document(request: Request) -> dict:
 
 @router.get("/xrpc/com.atproto.server.describeServer")
 async def describe_server(request: Request) -> dict:
+    bridge = request.app.state.config.bridge
+    base = _base_url(request)
+    # The domains whose accounts this address is given: bridge.domain on
+    # the primary, an additional domain on its own address.
+    domains = [bridge.domain] if base == bridge.public_base_url else []
+    domains += [entry.domain for entry in bridge.additional_domains if entry.public_base_url == base]
     return {
-        "did": f"did:web:{_pds_host(request)}",
-        # Every domain handles are named under: bridge.domain and any
-        # bridge.additional_domains.
-        "availableUserDomains": [f".{domain}" for domain in request.app.state.handle_policy.domains],
+        "did": f"did:web:{urlsplit(base).hostname}",
+        "availableUserDomains": [f".{domain}" for domain in domains],
         # Accounts come from Matrix; nobody can sign up through this API.
         "inviteCodeRequired": True,
     }
@@ -100,7 +147,7 @@ async def resolve_handle(request: Request, handle: str) -> dict:
 @router.get("/xrpc/com.atproto.repo.describeRepo")
 async def describe_repo(request: Request, repo: str) -> dict:
     pds = _pds(request)
-    account = await pds.resolve_repo(repo)
+    account = await _hosted_repo(request, repo)
     rows = await request.app.state.repository.list_records(account.did)
     return {
         "handle": pds.handle_of(account),
@@ -114,7 +161,7 @@ async def describe_repo(request: Request, repo: str) -> dict:
 @router.get("/xrpc/com.atproto.repo.getRecord")
 async def get_record(request: Request, repo: str, collection: str, rkey: str, cid: str | None = None) -> dict:
     pds = _pds(request)
-    account = await pds.resolve_repo(repo)
+    account = await _hosted_repo(request, repo)
     found = await pds.get_record(account.did, collection, rkey)
     if found is None or (cid is not None and found[0].cid != cid):
         raise PdsError("RecordNotFound", f"Could not locate record: at://{account.did}/{collection}/{rkey}")
@@ -131,7 +178,7 @@ async def list_records(
     request: Request, repo: str, collection: str, limit: int = 50, cursor: str | None = None, reverse: bool = False
 ) -> dict:
     pds = _pds(request)
-    account = await pds.resolve_repo(repo)
+    account = await _hosted_repo(request, repo)
     limit = max(1, min(limit, 100))
     rows = [row for row in await request.app.state.repository.list_records(account.did) if row.collection == collection]
     # Newest first by default: record keys are timestamp-ordered.
@@ -157,21 +204,21 @@ async def sync_get_repo(request: Request, did: str) -> Response:
     # `since` (send only what changed after a revision) is optional for a
     # server to honour; the full repository is always a valid answer.
     pds = _pds(request)
-    account = await pds.resolve_repo(did)
+    account = await _hosted_repo(request, did)
     return Response(await pds.repo_car(account.did), media_type=_CAR_MEDIA_TYPE)
 
 
 @router.get("/xrpc/com.atproto.sync.getRecord")
 async def sync_get_record(request: Request, did: str, collection: str, rkey: str) -> Response:
     pds = _pds(request)
-    account = await pds.resolve_repo(did)
+    account = await _hosted_repo(request, did)
     return Response(await pds.record_proof_car(account.did, collection, rkey), media_type=_CAR_MEDIA_TYPE)
 
 
 @router.get("/xrpc/com.atproto.sync.getBlocks")
 async def sync_get_blocks(request: Request, did: str, cids: list[str] = Query()) -> Response:
     pds = _pds(request)
-    account = await pds.resolve_repo(did)
+    account = await _hosted_repo(request, did)
     try:
         wanted = [CID.from_str(cid) for cid in cids]
     except ValueError:
@@ -181,20 +228,25 @@ async def sync_get_blocks(request: Request, did: str, cids: list[str] = Query())
 
 @router.get("/xrpc/com.atproto.sync.getLatestCommit")
 async def sync_get_latest_commit(request: Request, did: str) -> dict:
-    account = await _pds(request).resolve_repo(did)
+    account = await _hosted_repo(request, did)
     return {"cid": account.commit_cid, "rev": account.rev}
 
 
 @router.get("/xrpc/com.atproto.sync.getRepoStatus")
 async def sync_get_repo_status(request: Request, did: str) -> dict:
-    account = await _pds(request).resolve_repo(did)
+    account = await _hosted_repo(request, did)
     return {"did": account.did, "active": account.active, "rev": account.rev}
 
 
 @router.get("/xrpc/com.atproto.sync.listRepos")
 async def sync_list_repos(request: Request, limit: int = 500, cursor: str | None = None) -> dict:
     limit = max(1, min(limit, 1000))
-    accounts = [a for a in await request.app.state.repository.list_accounts() if cursor is None or a.did > cursor]
+    pds, base = _pds(request), _base_url(request)
+    accounts = [
+        a
+        for a in await request.app.state.repository.list_accounts()
+        if (cursor is None or a.did > cursor) and pds.hosting_base_url(a) == base
+    ]
     page = accounts[:limit]
     result: dict = {
         "repos": [{"did": a.did, "head": a.commit_cid, "rev": a.rev, "active": a.active} for a in page]
@@ -218,7 +270,7 @@ _INLINE_SAFE_TYPE_PREFIXES = ("image/", "video/", "audio/")
 
 @router.get("/xrpc/com.atproto.sync.listBlobs")
 async def sync_list_blobs(request: Request, did: str) -> dict:
-    account = await _pds(request).resolve_repo(did)
+    account = await _hosted_repo(request, did)
     return {"cids": [blob.cid for blob in await request.app.state.repository.list_blobs(account.did)]}
 
 
@@ -226,7 +278,7 @@ async def sync_list_blobs(request: Request, did: str) -> dict:
 async def sync_get_blob(request: Request, did: str, cid: str) -> Response:
     """A blob's bytes, fetched from the Matrix media repository and checked
     against the CID before being served."""
-    account = await _pds(request).resolve_repo(did)
+    account = await _hosted_repo(request, did)
     blob = await request.app.state.repository.get_blob(account.did, cid)
     if blob is None:
         raise PdsError("BlobNotFound", "Blob not found")
@@ -305,7 +357,7 @@ async def subscribe_repos(websocket: WebSocket, cursor: int | None = None) -> No
             await websocket.send_bytes(encode_error_frame("FutureCursor", "Cursor in the future."))
             await websocket.close()
             return
-        async for frame in firehose.subscribe(cursor):
+        async for frame in firehose.subscribe(cursor, _base_url(websocket)):
             await websocket.send_bytes(frame)
         await websocket.close()
     except WebSocketDisconnect:

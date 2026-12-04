@@ -65,7 +65,9 @@ server {
 # The PDS itself: ONE hostname for all accounts (bridge.public_base_url),
 # which relays and other servers talk to. An exact server_name, so it wins
 # over the wildcard block above; the same wildcard certificate covers it if
-# it sits under the same domain.
+# it sits under the same domain. Each bridge.additional_domains entry's
+# public_base_url host is the PDS of that domain's accounts and needs a
+# copy of this block with its own server_name and certificate.
 server {
     listen 443 ssl;
     listen [::]:443 ssl;

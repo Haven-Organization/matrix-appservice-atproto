@@ -58,6 +58,18 @@ class HandleDomains:
         """Every domain handles are named under, the primary first."""
         return [self.domain, *self._additional]
 
+    def base_url_for(self, label: str) -> str | None:
+        """The PDS address of the additional domain ``label`` is on, or
+        ``None`` for a label on the primary domain (or on a domain no
+        longer configured): those are hosted at ``bridge.public_base_url``."""
+        found = self._additional.get(self.split(label)[1])
+        return found[0].public_base_url if found is not None else None
+
+    @property
+    def additional_base_urls(self) -> list[str]:
+        """Every additional domain's PDS address."""
+        return [entry.public_base_url for entry, _policy in self._additional.values()]
+
     # -- stored labels -----------------------------------------------------------
 
     def split(self, label: str) -> tuple[str, str]:
