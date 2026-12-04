@@ -41,6 +41,7 @@ from bridge.atproto.identity import (
 )
 from bridge.follows import FOLLOW_COLLECTION, follow, invite_to_room, now_timestamp, run_in_background, unfollow
 from bridge.handle_provisioning import HandleRejected
+from bridge.identities import acting_account, find_own, limit_problem
 from bridge.matrix_records import POST_COLLECTION
 from bridge.onboarding import ensure_user_rooms
 from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
@@ -61,6 +62,7 @@ from bridge.spaces import add_room_to_space
 from bridge.repository import Account, RemoteAccount
 from bridge.room_widget import add_bridge_widget
 from bridge.synapse_client import SynapseError
+from bridge.third_party import is_third_party, resolve_third_party_tier
 from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
@@ -70,7 +72,7 @@ BLOCK_COLLECTION = "app.bsky.graph.block"
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "unfollow|following|follow|unblock|block|backfill|banner|create|import|refresh|republish|repost|status|set|help|"
-    "unlink|link|replace|delete|widget|chat|dm"
+    "unlink|link|replace|delete|widget|chat|dm|allowed|allow|disallow|id"
 )
 
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
@@ -238,16 +240,31 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         return True
 
     # Everything else creates or acts as an identity under this server's
-    # domain, so it is only for this homeserver's own users: anyone on any
-    # server can invite the bot to a room.
-    if sender.split(":", 1)[-1] != config.synapse.server_name:
-        await notice(request, room_id, f"Commands are only available to users on {config.synapse.server_name}.")
+    # domain, so it is only for this homeserver's own users and those of
+    # other homeservers given a grant: anyone on any server can invite the
+    # bot to a room.
+    if await _third_party_refused(request, sender=sender, room_id=room_id, keyword=keyword, argument=argument):
         return True
 
     lowered = " ".join(argument.lower().split())
     context = {"sender": sender, "room_id": room_id}
-    if keyword == "create" and lowered == "profile":
-        await _handle_create_profile(request, **context)
+    words = lowered.split()
+    if keyword == "create" and words[:1] == ["profile"] and len(words) <= 2:
+        await _handle_create_profile(request, argument=argument.split(None, 1)[1] if len(words) > 1 else "", **context)
+    elif keyword == "id":
+        await _handle_id(request, argument=argument, **context)
+    elif keyword in ("allow", "disallow", "allowed"):
+        # Imported here: bridge.grants builds on this module.
+        from bridge import grants
+
+        if keyword == "allowed" and not lowered:
+            await grants.handle_allowed(request, **context)
+        elif keyword == "allow":
+            await grants.handle_allow(request, argument=argument, **context)
+        elif keyword == "disallow":
+            await grants.handle_disallow(request, argument=argument, **context)
+        else:
+            await notice(request, room_id, f'Not sure what you mean -- try "{prefix}help" to see what I can do.')
     elif keyword == "status" and not lowered:
         await _handle_status(request, **context)
     elif keyword == "set":
@@ -301,6 +318,27 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
     return True
 
 
+async def _third_party_refused(request: Request, *, sender: str, room_id: str, keyword: str, argument: str) -> bool:
+    """The command gate, as in the Nostr and ActivityPub bridges. Users of
+    this homeserver pass. A user of another homeserver needs third-party
+    access on and a grant (see ``bridge.third_party``). "delete profile" is
+    exempt: taking a grant away never deletes an identity, so its owner
+    must always be able to. True if refused (and told)."""
+    config = request.app.state.config
+    if not is_third_party(config, sender):
+        return False
+    if keyword == "delete" and argument.lower().split()[:1] == ["profile"]:
+        return False
+    if not config.bridge.third_party_access:
+        await notice(request, room_id, "Third-party access is currently disabled.")
+        return True
+    if await resolve_third_party_tier(request.app, sender) != "full":
+        logger.info("Ignoring a command from %s, who isn't on this homeserver or allowed", sender)
+        await notice(request, room_id, f"Commands are only available to users on {config.synapse.server_name}.")
+        return True
+    return False
+
+
 async def _handle_set(request: Request, *, sender: str, room_id: str, argument: str) -> None:
     """``set``: show or change the sender's own preferences (see
     ``bridge.user_settings``). They belong to the Matrix user, so it works
@@ -329,9 +367,15 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
             "Setting up and maintaining your own Bluesky identity.",
             [
                 (
-                    f"{p}create profile",
+                    f"{p}create profile [handle]",
                     f"Set up a new Bluesky identity (<your username>.{config.bridge.domain}) and a Matrix room "
-                    "to post from, in one step.",
+                    "to post from, in one step. With a handle, an extra identity with that handle instead, up to "
+                    f"{config.bridge.max_identities_per_user} in all.",
+                ),
+                (
+                    f"{p}id [number|handle]",
+                    "List your Bluesky identities, marking the active one: the one that acts for you outside "
+                    "your Profile Rooms. With a number or handle, makes that one active.",
                 ),
                 (f"{p}status", "Show your handle, DID and Profile Room."),
                 (
@@ -409,8 +453,19 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
         ),
         "admin": (
             "Admin",
-            "Bridge-wide maintenance, gated to a server admin.",
+            "Bridge-wide maintenance and who may use the bridge, gated to a server admin.",
             [
+                (
+                    f"{p}allow mxid|homeserver <value>",
+                    "Let users of another homeserver use the bridge: one user (mxid) or everyone on a homeserver, "
+                    "with everything a local user can do. A homeserver asks for a confirm first.",
+                ),
+                (
+                    f"{p}disallow mxid|homeserver <value>",
+                    "Remove a homeserver grant. For an mxid, bans that user instead, overriding their homeserver's "
+                    f'grant; "{p}allow mxid" lifts it. Nothing they already have is deleted.',
+                ),
+                (f"{p}allowed", "List every grant, and whether third-party access is on."),
                 (
                     f"{p}refresh [handle.example.com]",
                     "Re-read an account's handle, name, avatar and bio, and bring its room and ghost "
@@ -504,8 +559,10 @@ async def _handle_help(request: Request, *, room_id: str, argument: str = "") ->
 
 
 async def _require_account(request: Request, *, sender: str, room_id: str) -> Account | None:
-    """The sender's account, or ``None`` after telling them they need one."""
-    account = await request.app.state.repository.get_account_for_user(sender)
+    """The identity that acts for the sender here (see
+    ``bridge.identities.acting_account``), or ``None`` after telling them
+    they need one."""
+    account = await acting_account(request.app, sender, room_id)
     if account is None:
         prefix = request.app.state.config.appservice.command_prefix
         await notice(request, room_id, f'You need a Bluesky identity first -- run "{prefix}create profile".')
@@ -556,22 +613,38 @@ async def _handle_status(request: Request, *, sender: str, room_id: str) -> None
     await notice(request, room_id, plain, html_message=html_message)
 
 
-async def _handle_create_profile(request: Request, *, sender: str, room_id: str) -> None:
+async def _handle_create_profile(request: Request, *, sender: str, room_id: str, argument: str = "") -> None:
     """Give the sender an ATProto account (handle, DID, repository) and a
     Profile Room: a room the bot creates and administers, where what the
     owner posts is published and whose name, topic and avatar are their
     display name, bio and avatar.
 
-    Run again by someone who already has both, it re-invites them to the
-    room -- the way back in for someone who left it.
+    Bare, the account is the one with their default handle (see
+    ``bridge.domains``). With a handle, it is one more identity with that
+    handle, within ``bridge.max_identities_per_user``. Run again for an
+    identity they already have, it re-invites them to its room: the way
+    back in for someone who left it.
     """
     app = request.app
     config = app.state.config
     synapse = app.state.synapse
     pds = app.state.pds
+    policy = app.state.handle_policy
+
+    requested = argument.strip()
+    label = policy.requested_label(sender, requested) if requested else policy.default_label(sender)
+    if label is None:
+        await notice(request, room_id, f"Your handles are always on {policy.user_domain(sender)}.")
+        return
+    owned = await app.state.repository.list_accounts_for_user(sender)
+    if owned and all(account.label != label for account in owned):
+        problem = await limit_problem(app, sender, is_admin=await is_admin(app, sender))
+        if problem is not None:
+            await notice(request, room_id, problem)
+            return
 
     try:
-        account = await pds.create_account(sender)
+        account = await pds.create_account(sender, label=label)
     except HandleRejected as exc:
         await notice(request, room_id, f"Can't create your Bluesky identity: {exc.rejection.message}")
         return
@@ -627,14 +700,53 @@ async def _handle_create_profile(request: Request, *, sender: str, room_id: str)
         "What you post there -- text, images, video, files -- is published on Bluesky; the room's name, topic "
         "and avatar are your display name, bio and avatar."
     )
+    active = await app.state.repository.get_account_for_user(sender)
+    switch = ""
+    if active is not None and active.did != account.did:
+        switch = (
+            f" Your active identity is still {pds.handle_of(active)}: what you do outside this identity's "
+            f'Profile Room is done as that one until you run "{config.appservice.command_prefix}id {handle}".'
+        )
     await notice(
         request,
         room_id,
         f"Created your Bluesky identity {handle} and invited you to its Profile Room {new_room_id}. "
-        f"{explanation} Your profile: {_profile_url(handle)}",
+        f"{explanation} Your profile: {_profile_url(handle)}{switch}",
         html_message=f"Created your Bluesky identity <b>{html.escape(handle)}</b> and invited you to its Profile "
-        f"Room {_room_link_html(new_room_id)}. {explanation}<br>Your profile: {html.escape(_profile_url(handle))}",
+        f"Room {_room_link_html(new_room_id)}. {explanation}<br>Your profile: {html.escape(_profile_url(handle))}"
+        f"{html.escape(switch)}",
     )
+
+
+async def _handle_id(request: Request, *, sender: str, room_id: str, argument: str) -> None:
+    """``id``/``id list``: the sender's identities, numbered, marking the
+    active one. ``id <number|handle>``: makes that one active. As the Nostr
+    bridge's ``[id`` and the ActivityPub bridge's ``;id``."""
+    app = request.app
+    repository = app.state.repository
+    pds = app.state.pds
+    p = app.state.config.appservice.command_prefix
+    owned = await repository.list_accounts_for_user(sender)
+    if not owned:
+        await notice(request, room_id, f'You don\'t have a Bluesky identity yet. Run "{p}create profile" first.')
+        return
+    arg = argument.strip()
+    if not arg or arg.lower() == "list":
+        active = await repository.get_account_for_user(sender)
+        lines = ["Your Bluesky identities:"]
+        for number, account in enumerate(owned, start=1):
+            marker = " (active)" if active is not None and account.did == active.did else ""
+            lines.append(f"{number}. {pds.handle_of(account)}{marker}")
+        if len(owned) > 1:
+            lines.append(f'Switch with "{p}id <number|handle>".')
+        await notice(request, room_id, "\n".join(lines))
+        return
+    target = await find_own(app, sender, arg.split()[0])
+    if target is None:
+        await notice(request, room_id, f'No identity matching "{arg}". Run "{p}id list" to see yours.')
+        return
+    await repository.set_active_did(sender, target.did)
+    await notice(request, room_id, f"Active identity is now {pds.handle_of(target)}.")
 
 
 async def _handle_banner(request: Request, *, sender: str, room_id: str, argument: str, content: dict) -> None:
@@ -723,13 +835,23 @@ async def _handle_unfollow(request: Request, *, sender: str, room_id: str, argum
         return
     await notice(request, room_id, f"Unfollowed @{identity.handle}.")
     remote = await app.state.repository.get_remote_account(identity.did)
-    if remote is not None:
+    if remote is not None and not await _follows_as_another(request, sender, identity.did):
         try:
             await app.state.synapse.kick_user(
                 remote.room_id, sender, as_user_id=bot_mxid(app.state.config), reason="Unfollowed"
             )
         except SynapseError:
             pass  # not in the room
+
+
+async def _follows_as_another(request: Request, user: str, remote_did: str) -> bool:
+    """Whether another of ``user``'s identities still follows ``remote_did``,
+    so that they keep its room."""
+    repository = request.app.state.repository
+    for account in await repository.list_accounts_for_user(user):
+        if await repository.get_follow_rkey(account.did, remote_did) is not None:
+            return True
+    return False
 
 
 async def _handle_following(request: Request, *, sender: str, room_id: str) -> None:
@@ -1000,10 +1122,15 @@ async def _handle_republish(request: Request, *, sender: str, room_id: str, even
     # Imported here: bridge.edit_bridge itself builds on this module.
     from bridge.edit_bridge import republish
 
-    account = await _require_account(request, sender=sender, room_id=room_id)
+    target_event = reply_target_event_id(event.get("content") or {})
+    # The identity the post is from, if it is one of theirs.
+    repository = request.app.state.repository
+    rows = await repository.get_records_for_event(target_event) if target_event else []
+    account = await repository.get_account(rows[0].did) if rows else None
+    if account is None or account.matrix_user_id != sender:
+        account = await _require_account(request, sender=sender, room_id=room_id)
     if account is None:
         return
-    target_event = reply_target_event_id(event.get("content") or {})
     p = request.app.state.config.appservice.command_prefix
     done = await republish(request, account, target_event) if target_event else None
     if done is None:

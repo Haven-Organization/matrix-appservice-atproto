@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -34,14 +35,16 @@ from bridge.repository import (
     PublishedMedia,
     RecordRow,
     RemoteAccount,
+    ThirdPartyAllow,
 )
 
 _SCHEMA = """
--- One row per Matrix user's hold on <label>.<bridge.domain>. Both columns
--- are unique: the PRIMARY KEY is what makes claiming a name atomic.
+-- One row per hold on <label>.<bridge.domain> (a label on an additional
+-- domain is stored as label@domain). The PRIMARY KEY is what makes
+-- claiming a name atomic. A user may hold several, one per identity.
 CREATE TABLE IF NOT EXISTS handle_claims (
     label TEXT PRIMARY KEY,
-    matrix_user_id TEXT NOT NULL UNIQUE,
+    matrix_user_id TEXT NOT NULL,
     did TEXT UNIQUE,
     claimed_at TEXT NOT NULL
 );
@@ -53,9 +56,10 @@ CREATE TABLE IF NOT EXISTS server_keys (
     private_hex TEXT NOT NULL
 );
 
+-- A Matrix user may have several accounts (identities).
 CREATE TABLE IF NOT EXISTS accounts (
     did TEXT PRIMARY KEY,
-    matrix_user_id TEXT NOT NULL UNIQUE,
+    matrix_user_id TEXT NOT NULL,
     label TEXT NOT NULL UNIQUE,
     signing_key_hex TEXT NOT NULL,
     genesis_operation TEXT NOT NULL,
@@ -147,11 +151,13 @@ CREATE TABLE IF NOT EXISTS bridge_state (
     value TEXT NOT NULL
 );
 
--- The space and notifications room the bridge keeps for each Matrix user.
+-- The space and notifications room the bridge keeps for each Matrix user,
+-- and which of their accounts is active (]id; unset: their first).
 CREATE TABLE IF NOT EXISTS user_rooms (
     matrix_user_id TEXT PRIMARY KEY,
     space_room_id TEXT,
-    notifications_room_id TEXT
+    notifications_room_id TEXT,
+    active_did TEXT
 );
 
 CREATE TABLE IF NOT EXISTS chat_rooms (
@@ -169,6 +175,17 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     message_id TEXT PRIMARY KEY,
     room_id TEXT NOT NULL,
     event_id TEXT NOT NULL
+);
+
+-- Grants letting users of other homeservers use the bridge (]allow).
+-- rule_type: mxid or homeserver; tier: full, or banned (mxid rows only).
+CREATE TABLE IF NOT EXISTS third_party_allowlist (
+    rule_type TEXT NOT NULL,
+    value TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    granted_by TEXT NOT NULL,
+    granted_at TEXT NOT NULL,
+    PRIMARY KEY (rule_type, value)
 );
 
 -- Matrix events already handled, so one Synapse sends again isn't handled
@@ -190,7 +207,64 @@ _ADDED_COLUMNS = (
     ("mirrored_posts", "root_uri", "TEXT NOT NULL DEFAULT ''"),
     ("mirrored_posts", "root_cid", "TEXT NOT NULL DEFAULT ''"),
     ("mirrored_events", "cid", "TEXT NOT NULL DEFAULT ''"),
+    ("user_rooms", "active_did", "TEXT"),
 )
+
+# Tables whose matrix_user_id used to be UNIQUE, from when a Matrix user
+# could have only one account. Started without it on an older database,
+# the bridge drops that constraint (see _drop_unique_user here, and
+# bridge.postgres_repository).
+_ONE_PER_USER_TABLES = ("handle_claims", "accounts")
+
+
+def _table_definition(table: str) -> str:
+    """``table``'s CREATE TABLE statement in ``_SCHEMA``."""
+    match = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \(.*?\n\);", _SCHEMA, re.S)
+    assert match is not None, table
+    return match.group(0)
+
+
+def _unique_on(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    """Whether ``table`` has a UNIQUE constraint on ``column`` alone."""
+    for row in conn.execute(f"PRAGMA index_list({table})").fetchall():
+        name, unique, origin = row[1], row[2], row[3]
+        if unique and origin == "u":
+            columns = [info[2] for info in conn.execute("SELECT * FROM pragma_index_info(?)", (name,)).fetchall()]
+            if columns == [column]:
+                return True
+    return False
+
+
+def _drop_unique_user(conn: sqlite3.Connection, table: str) -> None:
+    """Drop the UNIQUE on ``table``'s matrix_user_id, if it has one.
+    SQLite can't drop a constraint in place, so the table is rebuilt from
+    its definition in ``_SCHEMA`` (which keeps every other constraint),
+    its rows copied over, all in one transaction. Its indexes go with the
+    old table; ``_INDEXES``, run after this, makes them again."""
+    if not _unique_on(conn, table, "matrix_user_id"):
+        return
+    columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    rebuilt = f"{table}_rebuild"
+    conn.commit()
+    conn.execute("BEGIN")
+    try:
+        conn.execute(f"DROP TABLE IF EXISTS {rebuilt}")
+        conn.execute(_table_definition(table).replace(f"CREATE TABLE IF NOT EXISTS {table} (", f"CREATE TABLE {rebuilt} (", 1))
+        new_columns = {row[1] for row in conn.execute(f"PRAGMA table_info({rebuilt})").fetchall()}
+        if not set(columns) <= new_columns:
+            raise RuntimeError(f"Can't rebuild {table}: it has columns the schema doesn't ({sorted(set(columns) - new_columns)})")
+        names = ", ".join(columns)
+        conn.execute(f"INSERT INTO {rebuilt} ({names}) SELECT {names} FROM {table}")
+        before = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        after = conn.execute(f"SELECT COUNT(*) FROM {rebuilt}").fetchone()[0]
+        if before != after:
+            raise RuntimeError(f"Rebuilding {table} copied {after} of {before} rows")
+        conn.execute(f"DROP TABLE {table}")
+        conn.execute(f"ALTER TABLE {rebuilt} RENAME TO {table}")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 _INDEXES = """
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_profile_room ON accounts (profile_room_id);
@@ -253,6 +327,8 @@ class SqliteBridgeRepository:
             existing = {row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        for table in _ONE_PER_USER_TABLES:
+            _drop_unique_user(self._conn, table)
         self._conn.executescript(_INDEXES)
         for statement in _STARTUP_FIXUPS:
             self._conn.execute(statement)
@@ -279,15 +355,6 @@ class SqliteBridgeRepository:
 
         return await self._run(query)
 
-    async def get_handle_claim_for_user(self, matrix_user_id: str) -> HandleClaim | None:
-        def query(conn: sqlite3.Connection) -> HandleClaim | None:
-            row = conn.execute(
-                f"SELECT {_CLAIM_COLUMNS} FROM handle_claims WHERE matrix_user_id = ?", (matrix_user_id,)
-            ).fetchone()
-            return HandleClaim(*row) if row else None
-
-        return await self._run(query)
-
     async def list_handle_claims(self) -> list[HandleClaim]:
         def query(conn: sqlite3.Connection) -> list[HandleClaim]:
             rows = conn.execute(f"SELECT {_CLAIM_COLUMNS} FROM handle_claims ORDER BY label").fetchall()
@@ -299,8 +366,7 @@ class SqliteBridgeRepository:
         claim = HandleClaim(label=label, matrix_user_id=matrix_user_id, did=None, claimed_at=_now())
 
         def insert(conn: sqlite3.Connection) -> HandleClaim | None:
-            # OR IGNORE covers both unique constraints: the label being
-            # held, and this user already holding a different label.
+            # DO NOTHING if the label is held, by anyone.
             cursor = conn.execute(
                 "INSERT INTO handle_claims (label, matrix_user_id, did, claimed_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
                 (claim.label, claim.matrix_user_id, claim.did, claim.claimed_at),
@@ -360,7 +426,32 @@ class SqliteBridgeRepository:
         return await self._get_account_where("did", did)
 
     async def get_account_for_user(self, matrix_user_id: str) -> Account | None:
-        return await self._get_account_where("matrix_user_id", matrix_user_id)
+        def query(conn: sqlite3.Connection) -> Account | None:
+            rows = conn.execute(
+                f"SELECT {_ACCOUNT_COLUMNS} FROM accounts WHERE matrix_user_id = ? ORDER BY created_at, did", (matrix_user_id,)
+            ).fetchall()
+            if not rows:
+                return None
+            chosen = conn.execute("SELECT active_did FROM user_rooms WHERE matrix_user_id = ?", (matrix_user_id,)).fetchone()
+            row = next((row for row in rows if chosen and row[0] == chosen[0]), rows[0])
+            return _account(row)
+
+        return await self._run(query)
+
+    async def list_accounts_for_user(self, matrix_user_id: str) -> list[Account]:
+        def query(conn: sqlite3.Connection) -> list[Account]:
+            rows = conn.execute(
+                f"SELECT {_ACCOUNT_COLUMNS} FROM accounts WHERE matrix_user_id = ? ORDER BY created_at, did", (matrix_user_id,)
+            ).fetchall()
+            return [_account(row) for row in rows]
+
+        return await self._run(query)
+
+    async def get_active_did(self, matrix_user_id: str) -> str | None:
+        return await self._get_user_room("active_did", matrix_user_id)
+
+    async def set_active_did(self, matrix_user_id: str, did: str) -> None:
+        await self._set_user_room("active_did", matrix_user_id, did)
 
     async def get_account_for_label(self, label: str) -> Account | None:
         return await self._get_account_where("label", label)
@@ -396,8 +487,13 @@ class SqliteBridgeRepository:
                 conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (did,))
             conn.execute("DELETE FROM bridge_state WHERE key LIKE ?", (f"%:{did}",))
             conn.execute("DELETE FROM handle_claims WHERE label = ?", (label,))
-            conn.execute("DELETE FROM user_rooms WHERE matrix_user_id = ?", (matrix_user_id,))
             conn.execute("DELETE FROM accounts WHERE did = ?", (did,))
+            if conn.execute("SELECT 1 FROM accounts WHERE matrix_user_id = ?", (matrix_user_id,)).fetchone() is None:
+                conn.execute("DELETE FROM user_rooms WHERE matrix_user_id = ?", (matrix_user_id,))
+            else:
+                conn.execute(
+                    "UPDATE user_rooms SET active_did = NULL WHERE matrix_user_id = ? AND active_did = ?", (matrix_user_id, did)
+                )
 
         await self._run(delete)
 
@@ -730,6 +826,52 @@ class SqliteBridgeRepository:
         def query(conn: sqlite3.Connection) -> str | None:
             row = conn.execute("SELECT matrix_user_id FROM user_rooms WHERE space_room_id = ?", (room_id,)).fetchone()
             return row[0] if row else None
+
+        return await self._run(query)
+
+    # -- third-party access -----------------------------------------------
+
+    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str) -> None:
+        await self._run(
+            lambda conn: conn.execute(
+                "INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (rule_type, value) DO UPDATE SET tier = excluded.tier, granted_by = excluded.granted_by, "
+                "granted_at = excluded.granted_at",
+                (rule_type, value, tier, granted_by, now),
+            )
+        )
+
+    async def remove_third_party_allow(self, rule_type: str, value: str) -> None:
+        await self._run(
+            lambda conn: conn.execute(
+                "DELETE FROM third_party_allowlist WHERE rule_type = ? AND value = ?", (rule_type, value)
+            )
+        )
+
+    async def set_third_party_ban(self, mxid: str, *, granted_by: str, now: str) -> None:
+        await self.add_third_party_allow("mxid", mxid, "banned", granted_by=granted_by, now=now)
+
+    async def list_third_party_allows(self) -> list[ThirdPartyAllow]:
+        def query(conn: sqlite3.Connection) -> list[ThirdPartyAllow]:
+            rows = conn.execute(
+                "SELECT rule_type, value, tier, granted_by, granted_at FROM third_party_allowlist ORDER BY rule_type, value"
+            ).fetchall()
+            return [ThirdPartyAllow(*row) for row in rows]
+
+        return await self._run(query)
+
+    async def resolve_third_party_tier(self, *, mxid: str, homeserver: str) -> str | None:
+        def query(conn: sqlite3.Connection) -> str | None:
+            def tier(rule_type: str, value: str) -> str | None:
+                row = conn.execute(
+                    "SELECT tier FROM third_party_allowlist WHERE rule_type = ? AND value = ?", (rule_type, value)
+                ).fetchone()
+                return row[0] if row else None
+
+            found = tier("mxid", mxid)
+            if found is not None:
+                return None if found == "banned" else found
+            return tier("homeserver", homeserver) if homeserver else None
 
         return await self._run(query)
 

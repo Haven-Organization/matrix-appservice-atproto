@@ -26,8 +26,8 @@ bridge:
   public_base_url: https://pds.example.org
 
   # More domains this bridge serves, each at its own address and for the
-  # users of one homeserver (matrix_server_name, default: the domain). For
-  # now an additional domain's address serves only the widget.
+  # users of one homeserver (matrix_server_name, default: the domain), whose
+  # handles are then on that domain. Needs *.<domain> DNS and TLS too.
   # additional_domains:
   #   - domain: example.com
   #     public_base_url: https://pds.example.com

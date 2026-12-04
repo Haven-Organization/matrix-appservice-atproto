@@ -20,11 +20,14 @@ from typing import Protocol
 
 @dataclass(frozen=True)
 class HandleClaim:
-    """A Matrix user's hold on ``<label>.<bridge.domain>``.
+    """A Matrix user's hold on ``<label>.<bridge.domain>`` (a label on an
+    additional domain is stored with it, ``alice@example.com``: see
+    ``bridge.domains``).
 
-    One label per user and one user per label. ``did`` is unset between the
-    name being claimed and the ATProto identity behind it being created;
-    ``/.well-known/atproto-did`` only answers once it's set.
+    One user per label; a user may hold several, one per identity. ``did``
+    is unset between the name being claimed and the ATProto identity
+    behind it being created; ``/.well-known/atproto-did`` only answers
+    once it's set.
     """
 
     label: str
@@ -35,7 +38,8 @@ class HandleClaim:
 
 @dataclass(frozen=True)
 class Account:
-    """A local Matrix user's ATProto account.
+    """A Matrix user's ATProto account. A user may have several (see
+    ``bridge.identities``); one of them is their active one.
 
     ``signing_key_hex`` is the repository signing key, held by the bridge
     because the bridge is what writes the repository. ``genesis_operation``
@@ -159,6 +163,23 @@ class ChatRoom:
 
 
 @dataclass(frozen=True)
+class ThirdPartyAllow:
+    """One admin grant letting users of another homeserver use the bridge
+    (``]allow``; see ``bridge.third_party``).
+
+    ``rule_type`` is ``mxid`` (one user) or ``homeserver`` (everyone on
+    it). ``tier`` is ``full``, or for an ``mxid`` row ``banned``, which
+    outranks a grant to their homeserver. ``granted_by``/``granted_at``
+    are for the record only."""
+
+    rule_type: str
+    value: str
+    tier: str
+    granted_by: str
+    granted_at: str
+
+
+@dataclass(frozen=True)
 class FirehoseEventMeta:
     seq: int
     did: str
@@ -169,14 +190,11 @@ class BridgeRepository(Protocol):
     # -- handles ------------------------------------------------------------
     async def get_handle_claim(self, label: str) -> HandleClaim | None: ...
 
-    async def get_handle_claim_for_user(self, matrix_user_id: str) -> HandleClaim | None: ...
-
     async def list_handle_claims(self) -> list[HandleClaim]: ...
 
     async def claim_handle(self, label: str, matrix_user_id: str) -> HandleClaim | None:
         """Atomically claim ``label`` for ``matrix_user_id``. Returns
-        ``None`` if the label is held by someone else or the user already
-        holds a different one -- never overwrites either."""
+        ``None`` if the label is already held, never overwriting it."""
         ...
 
     async def set_handle_did(self, label: str, did: str) -> None: ...
@@ -194,7 +212,22 @@ class BridgeRepository(Protocol):
 
     async def get_account(self, did: str) -> Account | None: ...
 
-    async def get_account_for_user(self, matrix_user_id: str) -> Account | None: ...
+    async def get_account_for_user(self, matrix_user_id: str) -> Account | None:
+        """The user's active account: the one they chose (``]id``), or
+        else their first."""
+        ...
+
+    async def list_accounts_for_user(self, matrix_user_id: str) -> list[Account]:
+        """Every account of the user, oldest first (the order ``]id``
+        numbers them in)."""
+        ...
+
+    async def get_active_did(self, matrix_user_id: str) -> str | None:
+        """The DID the user chose as active, if any (it may have been
+        deleted since)."""
+        ...
+
+    async def set_active_did(self, matrix_user_id: str, did: str) -> None: ...
 
     async def get_account_for_label(self, label: str) -> Account | None: ...
 
@@ -210,8 +243,8 @@ class BridgeRepository(Protocol):
 
     async def delete_account(self, did: str) -> None:
         """Erase an account and everything kept about it: its records,
-        blobs, follows, chats, handle claim, and its user's space and
-        notifications-room bookkeeping."""
+        blobs, follows, chats, handle claim, and, if it was its user's
+        last, their space and notifications-room bookkeeping."""
         ...
 
     # -- records ------------------------------------------------------------
@@ -328,6 +361,22 @@ class BridgeRepository(Protocol):
     async def get_notifications_room_owner(self, room_id: str) -> str | None: ...
 
     async def get_space_owner(self, room_id: str) -> str | None: ...
+
+    # -- third-party access -----------------------------------------------
+    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str) -> None:
+        """Add or replace the grant for ``(rule_type, value)``."""
+        ...
+
+    async def remove_third_party_allow(self, rule_type: str, value: str) -> None: ...
+
+    async def set_third_party_ban(self, mxid: str, *, granted_by: str, now: str) -> None: ...
+
+    async def list_third_party_allows(self) -> list[ThirdPartyAllow]: ...
+
+    async def resolve_third_party_tier(self, *, mxid: str, homeserver: str) -> str | None:
+        """``full`` or ``None``: the user's own row (a ban gives ``None``)
+        if there is one, else their homeserver's."""
+        ...
 
     # -- chats --------------------------------------------------------------
     async def save_chat_room(self, chat: ChatRoom) -> None:

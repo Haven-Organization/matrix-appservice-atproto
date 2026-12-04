@@ -14,6 +14,7 @@ Setting the bridge up, natively or in Docker. Because every user's handle is its
 - [7. Verify](#7-verify)
 - [Handles](#handles)
   - [Handles under their own subdomain](#handles-under-their-own-subdomain)
+  - [Handles on more domains](#handles-on-more-domains)
 - [Things to know before going live](#things-to-know-before-going-live)
 
 ## Requirements
@@ -221,6 +222,10 @@ Everything in steps 1 to 3 then applies to that name instead:
 The PDS address (`bridge.public_base_url`) is unaffected and can stay wherever you like.
 
 Decide this before creating accounts. Changing `bridge.domain` later only affects accounts created afterwards; existing ones keep the handle they have.
+
+### Handles on more domains
+
+With `bridge.additional_domains` (see [CONFIG.md](CONFIG.md#bridgeadditional_domains)), users of another homeserver get their handles on that homeserver's own domain (`@alice:example.com` gets `alice.example.com`), once a bridge admin lets them use the bridge (`]allow`). Each such domain needs steps 1 to 3 again: a `*.example.com` wildcard record and certificate, and an nginx wildcard block for it passing `/.well-known/atproto-did` and `/_bridge/handle-probe/` to the bridge with the `Host` header kept. The bridge answers nothing else on those hostnames. The additional domain's own `public_base_url` is a separate block, serving only the widget. At startup the bridge checks the wildcard routing of every domain and logs the result for each.
 
 ## Things to know before going live
 

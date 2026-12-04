@@ -80,7 +80,9 @@ async def server_did_document(request: Request) -> dict:
 async def describe_server(request: Request) -> dict:
     return {
         "did": f"did:web:{_pds_host(request)}",
-        "availableUserDomains": [f".{request.app.state.config.bridge.domain}"],
+        # Every domain handles are named under: bridge.domain and any
+        # bridge.additional_domains.
+        "availableUserDomains": [f".{domain}" for domain in request.app.state.handle_policy.domains],
         # Accounts come from Matrix; nobody can sign up through this API.
         "inviteCodeRequired": True,
     }

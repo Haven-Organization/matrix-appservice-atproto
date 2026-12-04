@@ -6,7 +6,7 @@ The bridge is controlled from inside Matrix by either tagging/mentioning the bot
 - Keyword matching is case-insensitive.
 - The `]` prefix only counts when a real command word follows it immediately (`]help`, not `] help`). A message that merely starts with `]` is an ordinary message (and, in your Profile Room, an ordinary post).
 - `]` followed by a space is an **aside**: `] just chatting` is said in the room but never published, as a post or as a reply, and the bot doesn't answer it (not even `] ` alone). The same goes for the other bots' prefixes in `appservice.other_command_prefixes`. See [Chatting in your Profile Room](FEATURES.md#chatting-in-your-profile-room).
-- Every command **except `]help`** only works for users on the bridge's own homeserver. Anyone on any server can invite the bot to a room, and this stops them minting identities under your domain.
+- Every command **except `]help`** only works for users on the bridge's own homeserver, and for users of other homeservers a bridge admin has let in (see [`]allow`](#allow-mxidhomeserver-value)). Anyone on any server can invite the bot to a room, and this stops them minting identities under your domain. `]delete profile` always works for whoever has an identity, even once their access is taken away.
 - The bridge's own bot and ghost accounts never trigger commands, so a mirrored post that happens to start with `]` is never misread as one.
 - Tagging the bot with no recognized command shows the `]help` section overview (if nothing else was said) or a short pointer to `]help` (if something else was said that wasn't recognized).
 - A message addressed to the bot is never published as a post, even if the command in it was mistyped.
@@ -19,7 +19,8 @@ Everything that happens without a command (posting, liking, replying, what shows
 ## Contents
 
 - [Profile](#profile)
-  - [`]create profile`](#create-profile)
+  - [`]create profile`](#create-profile-handle)
+  - [`]id`](#id-numberhandle)
   - [`]status`](#status)
   - [`]set`](#set)
   - [`]import follows`](#import-follows-handleexamplecom)
@@ -39,6 +40,9 @@ Everything that happens without a command (posting, liking, replying, what shows
   - [`]backfill`](#backfill-n)
   - [`]widget`](#widget)
 - [Admin](#admin)
+  - [`]allow`](#allow-mxidhomeserver-value)
+  - [`]disallow`](#disallow-mxidhomeserver-value)
+  - [`]allowed`](#allowed)
   - [`]refresh`](#refresh-handleexamplecom)
 - [Danger Zone](#danger-zone)
   - [`]link profile`](#link-profile)
@@ -54,15 +58,29 @@ Everything that happens without a command (posting, liking, replying, what shows
 
 Setting up and maintaining your own Bluesky identity.
 
-### `]create profile`
+### `]create profile [handle]`
 
-**Syntax:** `]create profile`, no other argument.
+**Syntax:** `]create profile`, or `]create profile <handle>` for one more identity (`]create profile work`, or the whole handle, `]create profile work.example.org`).
 
 **What it does:** One-shot setup. Claims the handle `<your username>.<bridge domain>`, creates your ATProto account and registers its DID with the public PLC directory, creates a new Matrix room (bot as creator/admin), invites you and sets your power level to 99 (one below the bot), copies your current Matrix display name and avatar onto the room, marks it as an MSC4501 profile room owned by you, and publishes your profile. It also gives you a notifications room and a personal space holding all of your bridge rooms (see [Your rooms](#your-rooms)). When you join the Profile Room, the bot posts a welcome message explaining how it works.
 
-**Who can run it:** Any local Matrix user. If you already have an identity, this doesn't create a second one: it makes sure your space and notifications room exist and re-invites you to any of your rooms you're not in (a harmless no-op if nothing is missing).
+With a handle, it does the same for a further identity of yours with that handle: its own account, DID and Profile Room. You may have up to `bridge.max_identities_per_user` identities (5 by default); bridge admins any number. A new identity doesn't become your active one (see [`]id`](#id-numberhandle)).
 
-**Notes:** Characters in your username that a hostname can't hold become hyphens (`john_smith` becomes `john-smith`). The handle is refused if it is reserved, already taken by another user, or is a subdomain another service on the site answers for; the reply says which. Registering a DID is public and permanent.
+**Who can run it:** Any local Matrix user, and users of other homeservers with a grant. Run again for an identity you already have (bare, the one with your default handle), this doesn't create another: it makes sure your space and notifications room exist and re-invites you to any of your rooms you're not in (a harmless no-op if nothing is missing).
+
+**Notes:** Characters in your username that a hostname can't hold become hyphens (`john_smith` becomes `john-smith`). The handle is refused if it is reserved, already taken by another user, or is a subdomain another service on the site answers for; the reply says which. A handle you choose can't have two hyphens in a row. Registering a DID is public and permanent.
+
+Whose handles are on which domain: users of a homeserver one of `bridge.additional_domains` is for get theirs on that domain (`alice.example.com`). Users of other homeservers get theirs on the bridge's domain with their homeserver after their name, `alice--matrix-org.example.org` (and `work--matrix-org.example.org` for `]create profile work`), so they can never take a local user's name. A two-letter username can't make such a handle (DNS keeps `ab--` for other uses); choose a longer one with `]create profile <handle>`.
+
+---
+
+### `]id [number|handle]`
+
+**Syntax:** `]id` or `]id list` to list your identities; `]id <number>` or `]id <handle>` to switch.
+
+**What it does:** Lists your Bluesky identities, numbered, marking the active one. The active identity is the one that acts for you anywhere except inside one of your Profile Rooms: following, chats, reactions and replies in other rooms, and the widget. Inside a Profile Room, that room's own identity acts (so `]status`, `]follow` or `]delete profile` there are about it). Until you choose, your first identity is the active one. `]id 2` or `]id work` makes that one active.
+
+**Who can run it:** Anyone with an identity.
 
 ---
 
@@ -70,7 +88,7 @@ Setting up and maintaining your own Bluesky identity.
 
 **Syntax:** `]status`, no argument.
 
-**What it does:** Shows your handle, DID, Profile Room and bsky.app profile link.
+**What it does:** Shows your handle, DID, Profile Room and bsky.app profile link: your active identity's, or inside one of your Profile Rooms, that room's.
 
 **Who can run it:** Any local user with an identity.
 
@@ -266,7 +284,39 @@ Blocking, refilling rooms, and other things almost nobody needs day to day.
 
 ## Admin
 
-Bridge-wide maintenance, gated to a server admin.
+Bridge-wide maintenance and who may use the bridge, gated to a server admin.
+
+### `]allow mxid|homeserver <value>`
+
+**Syntax:** `]allow mxid @user:example.net` or `]allow homeserver example.net`. A trailing `full` is accepted, as in the other bridges, but changes nothing.
+
+**What it does:** Lets users of another homeserver use the bridge: one user, or everyone on a homeserver. They may then do everything a local user can, identities included. A homeserver grant first posts a warning (it lets in every account on a server you don't control) and is only made once you reply "confirm" to it. A grant to one user takes effect at once.
+
+**Who can run it:** Bridge admins (`bridge.admins`, or a Synapse server admin if `synapse.admin_token` is set).
+
+**Notes:** Nothing happens while `bridge.third_party_access` is off, whatever the grants. A user's own grant or ban wins over their homeserver's. The Nostr and ActivityPub bridges also have a "shadow" tier and room grants, for identities made automatically when someone replies or reacts; this bridge never makes an identity nobody asked for, so it has neither.
+
+---
+
+### `]disallow mxid|homeserver <value>`
+
+**Syntax:** `]disallow mxid @user:example.net` or `]disallow homeserver example.net`.
+
+**What it does:** For a homeserver, removes its grant. For one user, bans them: the ban outranks their homeserver's grant, and `]allow mxid` lifts it. Immediate. Nothing they already have is deleted: their identities stay, parked (nothing they post, reply or react goes out, and they can't run commands), until access is granted again or they run `]delete profile`, which always works.
+
+**Who can run it:** Bridge admins.
+
+---
+
+### `]allowed`
+
+**Syntax:** `]allowed`, no argument.
+
+**What it does:** Lists every grant and ban, who made it, and whether `bridge.third_party_access` is on.
+
+**Who can run it:** Bridge admins.
+
+---
 
 ### `]refresh [handle.example.com]`
 
@@ -304,9 +354,9 @@ The commands below directly manipulate the binding between a Matrix room and a B
 1. `]link profile` alone checks that you may link this room (you don't already have a Profile Room, the room isn't already used by the bridge for something else, it isn't encrypted, and you have enough power in it to change its name), then warns that this makes the room your permanent Bluesky profile.
 2. Replying "confirm" binds your identity to the room, creating and registering an identity if you don't have one, or reattaching a previously unlinked one. The room's name, topic and avatar become your display name, bio and avatar.
 
-**Who can run it:** Any local user without a Profile Room, in a room they control that the bridge isn't already using.
+**Who can run it:** Any local user whose active identity has no Profile Room (or who has no identity yet), in a room they control that the bridge isn't already using. With several identities, switch to the one to link first with `]id`.
 
-**Notes:** Unlike [`]create profile`](#create-profile), this doesn't make a room for you: you need to already control one and have invited the bot. A room's type can't be changed after creation, so a linked room doesn't carry the MSC4501 profile room type; everything else is set up the same.
+**Notes:** Unlike [`]create profile`](#create-profile-handle), this doesn't make a room for you: you need to already control one and have invited the bot. A room's type can't be changed after creation, so a linked room doesn't carry the MSC4501 profile room type; everything else is set up the same.
 
 ---
 
@@ -318,7 +368,7 @@ The commands below directly manipulate the binding between a Matrix room and a B
 1. `]unlink profile` alone warns that the room stops publishing for you immediately and becomes linkable as a different identity by anyone with enough power there.
 2. Replying "confirm" detaches your Profile Room from your identity. Nothing is told to Bluesky and nothing is deleted: your handle, DID, existing posts, follows and followers are all preserved. This is how you move your profile: unlink, then `]link profile` or `]create profile` to attach the same identity to another room.
 
-**Who can run it:** Any local user with a Profile Room.
+**Who can run it:** Any local user with a Profile Room. Run inside a Profile Room, it is about that room's identity; anywhere else, about your active one.
 
 **Notes:** Posts you already made stay published and are still rebuilt from the old room's messages, so don't remove the bot from it. Contrast with `]delete profile`, which erases the identity itself.
 
@@ -361,7 +411,7 @@ The commands below directly manipulate the binding between a Matrix room and a B
 1. `]delete profile` alone posts an itemized warning of exactly what will happen.
 2. Replying "confirm" deletes the identity: tells the Bluesky network the account is deleted (so the profile and every post disappear there), permanently retires its DID, removes you from every other room the bridge put you in (followed accounts, chats, notifications) and from your space, renames your Profile Room to end in "(Deleted)", and erases the identity here: signing key, follows, and all record of its posts. The handle is freed.
 
-**Who can run it:** Any local user with an identity. It always acts on whoever confirms, never on someone else.
+**Who can run it:** Any local user with an identity, and a user of another homeserver even once their access is taken away. It always acts on whoever confirms, never on someone else. Run inside a Profile Room, it deletes that room's identity; anywhere else, your active one. If you have other identities, they keep your space and notifications room, and you stay in the rooms of accounts they follow.
 
 **Notes:** Irreversible, and the only command here that is. The Profile Room itself is left for you to leave when you like. A Profile Room shared with other bridges is not renamed, since its name is still your display name on their networks. Running `]create profile` afterwards gives you a brand new account with a different DID; nothing carries over.
 
@@ -375,4 +425,4 @@ It covers `create profile`, `follow`, `unfollow`, `block`, `unblock`, `chat`, `i
 
 For `link profile`, `unlink profile` and `replace room` the page asks "are you sure?" itself and then acts straight away, as matrix-appservice-activitypub's does. `delete profile` is the exception: it can never be undone, since the DID is retired for good, so the button only posts the usual warning in the room, and you confirm it there by replying "confirm".
 
-It leaves out `repost`, which needs a specific post to reply to; `refresh`, an admin repair tool; and `status`, `following` and `help`, which the page shows anyway or doesn't need.
+It leaves out `repost`, which needs a specific post to reply to; `refresh`, an admin repair tool; `status`, `following` and `help`, which the page shows anyway or doesn't need; and, for now, `create profile <handle>`, `id`, `allow`, `disallow` and `allowed`. The widget acts as your active identity.

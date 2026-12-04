@@ -1,4 +1,6 @@
-"""Public ATProto HTTP surface served on every ``<label>.<bridge.domain>``.
+"""Public ATProto HTTP surface served on every ``<label>.<bridge.domain>``,
+and on every ``<label>.<additional domain>`` (where it is all that is
+served, see ``bridge.domains.AdditionalLabelHosts``).
 
 For now that is only handle resolution. Both routes key off the request's
 ``Host`` header, so the reverse proxy in front of the bridge must forward
@@ -14,7 +16,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
 from bridge.atproto.handle_probe import PROBE_PATH_PREFIX
-from bridge.atproto.handles import HandlePolicy
 
 router = APIRouter()
 
@@ -25,7 +26,7 @@ _NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
 async def get_atproto_did(request: Request) -> PlainTextResponse:
     """ATProto's HTTPS handle resolution: the DID of whoever holds the
     handle this request was addressed to, as bare ``text/plain``."""
-    policy: HandlePolicy = request.app.state.handle_policy
+    policy = request.app.state.handle_policy  # a bridge.domains.HandleDomains
     label = policy.label_for_host(request.headers.get("host", ""))
     claim = await request.app.state.repository.get_handle_claim(label) if label else None
     if claim is None or claim.did is None:

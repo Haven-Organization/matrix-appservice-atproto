@@ -52,6 +52,7 @@ from bridge.interactions import maybe_handle_reaction, maybe_publish_reply
 from bridge.membership import maybe_handle_join, maybe_handle_knock, maybe_handle_leave
 from bridge.profile_posts import maybe_handle_profile_room_state, maybe_handle_redaction, maybe_publish_profile_post
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
         return True
 
     # A real local person, not a ghost inviting the bot into a chat room.
-    is_local = inviter.split(":", 1)[-1] == config.synapse.server_name and not is_bot_user(config, inviter)
+    is_local = not is_bot_user(config, inviter) and await may_use_bridge(request.app, inviter)
     try:
         encrypted = await synapse.get_room_state(room_id, "m.room.encryption", as_user_id=bot) is not None
     except SynapseError:

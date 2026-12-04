@@ -38,6 +38,7 @@ from bridge.commands import (
     notice,
 )
 from bridge.follows import now_timestamp
+from bridge.identities import acting_account
 from bridge.matrix_records import post_text
 from bridge.msc4501 import (
     PER_MESSAGE_PROFILE_FIELD,
@@ -52,6 +53,7 @@ from bridge.post_lookup import PostRef, locate_post_by_event
 from bridge.post_mirroring import REPOST_COLLECTION, at_uri_to_url, matrix_event_link
 from bridge.previews import build_preview_media_content, fetch_post_preview, quote_block, user_display
 from bridge.profile_posts import CARD_SOURCE_KEY, EVENT_CARD_KEY, publish_event_as_posts
+from bridge.third_party import may_use_bridge
 from bridge.repository import Account
 from bridge.synapse_client import SynapseError
 
@@ -233,11 +235,12 @@ async def maybe_handle_reaction(request: Request, event: dict) -> bool:
     if target is None:
         return False  # a reaction to something that isn't a post
     repository = app.state.repository
-    account = await repository.get_account_for_user(sender)
+    if not await may_use_bridge(app, sender):
+        return True  # not a user of the bridge, or one whose access was taken away
+    account = await acting_account(app, sender, room_id)
     if account is None:
-        if sender.endswith(f":{config.synapse.server_name}"):
-            p = config.appservice.command_prefix
-            await notice(request, room_id, f'{sender}: you need a Bluesky identity to do that -- run "{p}create profile".')
+        p = config.appservice.command_prefix
+        await notice(request, room_id, f'{sender}: you need a Bluesky identity to do that -- run "{p}create profile".')
         return True
     if await repository.get_records_for_event(event_id):
         return True  # a transaction Synapse delivered twice
@@ -293,11 +296,12 @@ async def maybe_publish_reply(request: Request, event: dict) -> bool:
     if target is None:
         return False
     repository = app.state.repository
-    account = await repository.get_account_for_user(sender)
+    if not await may_use_bridge(app, sender):
+        return True  # not a user of the bridge, or one whose access was taken away
+    account = await acting_account(app, sender, room_id)
     if account is None:
-        if sender.endswith(f":{config.synapse.server_name}"):
-            p = config.appservice.command_prefix
-            await notice(request, room_id, f'{sender}: you need a Bluesky identity to reply -- run "{p}create profile".')
+        p = config.appservice.command_prefix
+        await notice(request, room_id, f'{sender}: you need a Bluesky identity to reply -- run "{p}create profile".')
         return True
     if await repository.get_records_for_event(event_id):
         return True  # a transaction Synapse delivered twice

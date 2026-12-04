@@ -137,6 +137,13 @@ class BridgeSection:
     # Let users of other homeservers sign in to the widget. Without a grant
     # they can only browse, loading everything from its source.
     widget_other_homeservers: bool = False
+    # Master switch for third-party access: users of other homeservers
+    # given a grant by a bridge admin (]allow) may have identities and use
+    # the bridge. Off: nobody of another homeserver may, whatever the grants.
+    third_party_access: bool = True
+    # How many Bluesky identities one Matrix user may have (]create profile
+    # <id>). Bridge admins are never held to it.
+    max_identities_per_user: int = 5
     # More domains this bridge serves, each for one homeserver's users
     # (bridge.additional_domains, see bridge.additional_domains).
     additional_domains: tuple[AdditionalDomain, ...] = ()
@@ -154,7 +161,7 @@ class SynapseSection:
     # Synapse Client-Server API base URL, as reachable from the bridge process.
     base_url: str
     # The homeserver's server_name (the part after the colon in
-    # @user:server.name). Only users on this homeserver get a handle.
+    # @user:server.name). Other homeservers' users need a grant (]allow).
     server_name: str
     # Optional Synapse admin access token. Only used to ask whether a
     # user is a server admin (see bridge.admins); without it, only the
@@ -449,6 +456,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
         widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
         widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
+        third_party_access=bool(bridge_raw.get("third_party_access", True)),
+        max_identities_per_user=int(bridge_raw.get("max_identities_per_user", 5)),
         additional_domains=_additional_domains(bridge_raw, bridge_raw.get("domain") or "", _require(bridge_raw, "public_base_url", "bridge")),
         allow_db_setting_overrides=bool(bridge_raw.get("allow_db_setting_overrides", True)),
     )

@@ -50,6 +50,7 @@ from bridge.post_lookup import PostRef, find_linked_post, locate_post_by_event
 from bridge.profile_sync import PINNED_EVENTS_STATE_TYPE, sync_profile_record
 from bridge.repository import Account, BlobRow, PublishedMedia
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -312,6 +313,8 @@ async def maybe_publish_profile_post(request: Request, event: dict) -> bool:
     account = await repository.get_account_for_profile_room(room_id)
     if account is None or event.get("sender") != account.matrix_user_id or not event_id:
         return False
+    if not await may_use_bridge(request.app, account.matrix_user_id):
+        return True  # a user of another homeserver whose access was taken away: parked
     # Belt and braces: the command handler runs first and consumes these,
     # but a message meant for the bot must never go out as a post.
     content = event.get("content") or {}

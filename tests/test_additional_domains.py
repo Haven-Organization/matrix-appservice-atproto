@@ -89,3 +89,12 @@ def test_everything_else_is_as_before():
         assert c.get("/actor/alice", headers={"host": host}).text == "ok"
         with c.websocket_connect("/", headers={"host": host}) as ws:
             assert ws.receive_text() == "ok"
+
+
+def test_a_bridge_can_open_more_paths():
+    c = client(DOMAINS)
+    c.app.state.additional_domain_paths = lambda path: path in ("/", "/widget")
+    host = {"host": "bridge.example.com"}
+    assert c.get("/", headers=host).text == "ok" and c.get("/actor/alice", headers=host).status_code == 404
+    with c.websocket_connect("/", headers=host) as ws:
+        assert ws.receive_text() == "ok"

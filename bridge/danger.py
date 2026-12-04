@@ -35,14 +35,16 @@ from bridge.bridge_info import PROTOCOL_ID
 from bridge.commands import _first_line, bot_mxid, is_bot_user, notice, reply_target_event_id
 from bridge.follows import invite_to_room
 from bridge.handle_provisioning import HandleRejected
+from bridge.identities import acting_account
 from bridge.onboarding import ensure_user_rooms
 from bridge.pds import PdsError
 from bridge.profile_rooms import bind_profile_room, create_profile_room
 from bridge.remote_accounts import create_remote_room, ensure_ghost
-from bridge.repository import RemoteAccount
+from bridge.repository import Account, RemoteAccount
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space, remove_room_from_space
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -219,8 +221,15 @@ async def _shared_with_other_bridges(request: Request, room_id: str) -> bool:
 # -- unlink profile -----------------------------------------------------------
 
 
+async def _own_account(request: Request, *, sender: str, args: dict) -> Account | None:
+    """The identity a confirmed action is about: the one named in the
+    warning, provided it is still the sender's."""
+    account = await request.app.state.repository.get_account(str(args.get("did") or ""))
+    return account if account is not None and account.matrix_user_id == sender else None
+
+
 async def handle_unlink_profile(request: Request, *, sender: str, room_id: str) -> None:
-    account = await request.app.state.repository.get_account_for_user(sender)
+    account = await acting_account(request.app, sender, room_id)
     if account is None or not account.profile_room_id:
         await notice(request, room_id, "You don't have a linked Profile Room to unlink.")
         return
@@ -231,7 +240,7 @@ async def handle_unlink_profile(request: Request, *, sender: str, room_id: str) 
         room_id,
         action="unlink_profile",
         user=sender,
-        args={},
+        args={"did": account.did},
         headline=f"This will detach your Profile Room from your Bluesky identity ({handle}).",
         steps=[
             "The room stops publishing for you immediately: nothing you post there goes to Bluesky.",
@@ -244,7 +253,7 @@ async def handle_unlink_profile(request: Request, *, sender: str, room_id: str) 
 
 async def _execute_unlink_profile(request: Request, *, sender: str, room_id: str, args: dict) -> None:
     repository = request.app.state.repository
-    account = await repository.get_account_for_user(sender)
+    account = await _own_account(request, sender=sender, args=args)
     if account is None or not account.profile_room_id:
         await notice(request, room_id, "You don't have a linked Profile Room to unlink.")
         return
@@ -269,7 +278,12 @@ async def _link_refusal(request: Request, *, sender: str, room_id: str) -> str |
     p = app.state.config.appservice.command_prefix
     account = await repository.get_account_for_user(sender)
     if account is not None and account.profile_room_id:
-        return f'You already have a Profile Room. Run "{p}unlink profile" first if you want to move it here.'
+        return (
+            f"Your active identity {app.state.pds.handle_of(account)} already has a Profile Room. Run "
+            f'"{p}unlink profile" first if you want to move it here, or "{p}id" to switch to one without one.'
+        )
+    if account is None and not await may_use_bridge(app, sender):
+        return "Only users who may use this bridge can link a Profile Room."
     kinds = await _room_kinds(request, room_id)
     if kinds:
         return "This room is already used by the bridge for something else, so it can't become a Profile Room."
@@ -311,7 +325,9 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str, 
         await notice(request, room_id, refusal)
         return
     try:
-        account = await app.state.pds.create_account(sender)
+        # Their active identity, or their first one with the default handle.
+        active = await app.state.repository.get_account_for_user(sender)
+        account = await app.state.pds.create_account(sender, label=active.label if active is not None else None)
     except HandleRejected as exc:
         await notice(request, room_id, f"Can't create your Bluesky identity: {exc.rejection.message}")
         return
@@ -408,7 +424,7 @@ async def handle_replace_chat(request: Request, *, sender: str, room_id: str, ar
     app = request.app
     repository = app.state.repository
     p = app.state.config.appservice.command_prefix
-    account = await repository.get_account_for_user(sender)
+    account = await acting_account(app, sender, room_id)
     if account is None:
         await notice(request, room_id, f'You need a Bluesky identity first -- run "{p}create profile".')
         return
@@ -548,7 +564,7 @@ async def _execute_replace_room(request: Request, *, sender: str, room_id: str, 
 
 
 async def handle_delete_profile(request: Request, *, sender: str, room_id: str) -> None:
-    account = await request.app.state.repository.get_account_for_user(sender)
+    account = await acting_account(request.app, sender, room_id)
     if account is None:
         await notice(request, room_id, "You don't have a Bluesky identity to delete.")
         return
@@ -560,18 +576,27 @@ async def handle_delete_profile(request: Request, *, sender: str, room_id: str) 
             'Unlink your Profile Room and rename it to end in " (Deleted)". The room itself is left for you to leave '
             "when you like."
         )
+    if len(await request.app.state.repository.list_accounts_for_user(sender)) > 1:
+        removal_steps = [
+            "Remove you from this identity's chats, and from the rooms of accounts only it follows. Your other "
+            "identities, your space and your notifications room stay as they are.",
+        ]
+    else:
+        removal_steps = [
+            "Remove you from every other Bluesky room the bridge put you in (accounts you follow, chats, notifications).",
+            "Remove you from your space.",
+        ]
     await _warn(
         request,
         room_id,
         action="delete_profile",
         user=sender,
-        args={},
+        args={"did": account.did},
         headline=f"This will permanently delete your Bluesky identity ({handle}). This cannot be undone.",
         steps=[
             "Tell the Bluesky network the account is deleted, so your profile and every post disappear there.",
             "Retire the account's DID permanently, so it can never be used or recovered.",
-            "Remove you from every other Bluesky room the bridge put you in (accounts you follow, chats, notifications).",
-            "Remove you from your space.",
+            *removal_steps,
             profile_room_step,
             "Erase the identity here: its signing key, follows, and all record of its posts.",
             f"Free the handle {handle}: creating a profile again later gives you a brand new, different account.",
@@ -584,18 +609,24 @@ async def _execute_delete_profile(request: Request, *, sender: str, room_id: str
     repository = app.state.repository
     synapse = app.state.synapse
     bot = bot_mxid(app.state.config)
-    account = await repository.get_account_for_user(sender)
+    account = await _own_account(request, sender=sender, args=args)
     if account is None:
         await notice(request, room_id, "You don't have a Bluesky identity to delete.")
         return
     handle = app.state.pds.handle_of(account)
 
-    # Everything the bridge put them in, except the Profile Room itself.
-    rooms = [remote.room_id for remote in await repository.list_follows(account.did)]
+    # Everything the bridge put them in for this identity, except the
+    # Profile Room itself, and except what their other identities still
+    # use: the rooms of accounts those follow, their space and
+    # notifications room.
+    others = [other for other in await repository.list_accounts_for_user(sender) if other.did != account.did]
+    kept = {remote.room_id for other in others for remote in await repository.list_follows(other.did)}
+    rooms = [remote.room_id for remote in await repository.list_follows(account.did) if remote.room_id not in kept]
     rooms += [chat.room_id for chat in await repository.list_chat_rooms(account.did)]
-    for extra in (await repository.get_notifications_room(sender), await repository.get_user_space(sender)):
-        if extra:
-            rooms.append(extra)
+    if not others:
+        for extra in (await repository.get_notifications_room(sender), await repository.get_user_space(sender)):
+            if extra:
+                rooms.append(extra)
     profile_room_id = account.profile_room_id
 
     await app.state.pds.delete_account(account.did)
@@ -623,7 +654,15 @@ async def _execute_delete_profile(request: Request, *, sender: str, room_id: str
     logger.info("%s deleted their identity %s", sender, handle)
 
 
+async def _execute_allow_homeserver(request: Request, *, sender: str, room_id: str, args: dict) -> None:
+    # Imported here: bridge.grants builds on this module.
+    from bridge.grants import execute_allow_homeserver
+
+    await execute_allow_homeserver(request, sender=sender, room_id=room_id, args=args)
+
+
 _EXECUTORS = {
+    "allow_homeserver": _execute_allow_homeserver,
     "unlink_profile": _execute_unlink_profile,
     "link_profile": _execute_link_profile,
     "replace_room": _execute_replace_room,

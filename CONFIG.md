@@ -48,7 +48,7 @@ These are documented inline in `config.example.yaml` and only summarised here.
 | `bridge.space_name` / `space_avatar_mxc` | `AT Proto` / the bot's avatar | Each user's personal space. |
 | `bridge.notifications_room_name` / `notifications_room_avatar_mxc` | `AT Proto Notifications` / the bot's avatar | Each user's notifications room. |
 | `synapse.base_url` | required | Homeserver Client-Server API, as reachable from the bridge. |
-| `synapse.server_name` | required | The homeserver's `server_name`. Only its users get a handle. |
+| `synapse.server_name` | required | The homeserver's `server_name`. Its users get handles, and those of other homeservers only with a grant (`bridge.third_party_access`). |
 | `appservice.registration_path` | required | Where the registration file is written. |
 | `appservice.id`, `hs_token`, `as_token` | required | AppService identity and its two secrets. |
 | `appservice.bot_localpart` | `bluesky` | The bot's username. |
@@ -90,6 +90,18 @@ bridge:
 ```
 
 Synapse server admins count as well if [`synapse.admin_token`](#synapseadmin_token) is set.
+
+#### `bridge.third_party_access`
+
+**Default:** `true`
+
+The master switch for users of other homeservers. On, those a bridge admin has let in with [`]allow`](COMMANDS.md#allow-mxidhomeserver-value) (one user, or everyone on a homeserver) may have identities and use the bridge as a local user does. Off, nobody of another homeserver may, whatever the grants say; the grants are kept. Without any grant, on changes nothing.
+
+#### `bridge.max_identities_per_user`
+
+**Default:** `5`
+
+How many Bluesky identities one Matrix user may have (`]create profile <handle>`). Bridge admins are never held to it. Lowering it takes nothing away from anyone who already has more.
 
 #### `bridge.allow_db_setting_overrides`
 
@@ -153,7 +165,9 @@ Lets users of other homeservers sign in to the widget. Their homeserver is asked
 
 **Default:** none
 
-A list of more domains this bridge serves, each at its own address (`public_base_url`, https and no path) and for the users of one homeserver (`matrix_server_name`, by default the same as `domain`). The bridge's Matrix side stays as it is: the same bot, ghosts and rooms. For now an additional domain's address serves only the widget (`/widget` and `/widget/...`), and every other path there answers 404. Point that address at this bridge with its `Host` header kept. Set in config.yaml only.
+A list of more domains this bridge serves, each at its own address (`public_base_url`, https and no path) and for the users of one homeserver (`matrix_server_name`, by default the same as `domain`). The bridge's Matrix side stays as it is: the same bot, ghosts and rooms. Set in config.yaml only.
+
+Users of that homeserver get their handles on that domain (`@alice:example.com` gets `alice.example.com`), once they may use the bridge: unless `matrix_server_name` is `synapse.server_name`, they are users of another homeserver and need a grant ([`]allow`](COMMANDS.md#allow-mxidhomeserver-value)). As for `bridge.domain`, that takes a wildcard DNS record and TLS certificate for `*.<domain>` routed to this bridge with the `Host` header kept. Those handle hostnames answer only handle resolution (`/.well-known/atproto-did`) and the bridge's routing check; everything else there answers 404. The same reserved names apply on every domain, and the labels the bridge's own addresses occupy are kept on each. Every account's PDS address stays `bridge.public_base_url`. The additional domain's own address serves only the widget (`/widget` and `/widget/...`), and every other path there answers 404.
 
 ```yaml
   additional_domains:

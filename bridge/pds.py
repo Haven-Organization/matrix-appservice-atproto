@@ -25,12 +25,12 @@ from bridge.atproto.car import write_car
 from bridge.atproto.cid import CID
 from bridge.atproto.firehose import Firehose
 from bridge.atproto.handle_probe import HandleRoutingProber
-from bridge.atproto.handles import HandlePolicy
 from bridge.atproto.keys import SigningKey
 from bridge.atproto.mst import build_mst, search_path
 from bridge.atproto.plc import build_operation, build_tombstone, did_for_genesis, sign_operation
 from bridge.atproto.repo import sign_commit
 from bridge.atproto.tid import TidClock
+from bridge.domains import HandleDomains
 from bridge.handle_provisioning import claim_handle_for_user
 from bridge.record_sources import RecordSources, RecordUnavailable, inline_source
 from bridge.repository import Account, BridgeRepository, RecordRow
@@ -84,10 +84,9 @@ class Pds:
         repository: BridgeRepository,
         firehose: Firehose,
         sources: RecordSources,
-        handle_policy: HandlePolicy,
+        handle_policy: HandleDomains,
         handle_prober: HandleRoutingProber | None,
         http_client: httpx.AsyncClient,
-        server_name: str,
         public_base_url: str,
         plc_directory: str,
         relays: list[str],
@@ -98,7 +97,6 @@ class Pds:
         self._handle_policy = handle_policy
         self._handle_prober = handle_prober
         self._http_client = http_client
-        self._server_name = server_name
         self._public_base_url = public_base_url
         self._plc_directory = plc_directory.rstrip("/")
         self._relays = relays
@@ -116,7 +114,7 @@ class Pds:
         return self._handle_policy.handle_for_label(account.label)
 
     def update_settings(
-        self, *, handle_policy: HandlePolicy, handle_prober: HandleRoutingProber | None, relays: list[str]
+        self, *, handle_policy: HandleDomains, handle_prober: HandleRoutingProber | None, relays: list[str]
     ) -> None:
         """Take changed handle rules and relays (see ``bridge.bridge_settings``)
         without a restart."""
@@ -187,9 +185,12 @@ class Pds:
         )
         return SigningKey.from_hex(private_hex)
 
-    async def create_account(self, matrix_user_id: str, *, register: bool = True) -> Account:
-        """Give a local Matrix user an ATProto account, or return the one
-        they have. Raises ``HandleRejected`` if they can't have a handle.
+    async def create_account(self, matrix_user_id: str, *, label: str | None = None, register: bool = True) -> Account:
+        """Give a Matrix user the ATProto account with the handle ``label``
+        (a stored label, see ``bridge.domains``; by default the one a bare
+        "create profile" gives them), or return it if they have it. Raises
+        ``HandleRejected`` if they can't have that handle. Whether they may
+        have one more account is the caller's to decide.
 
         ``register=True`` publishes the new DID to the PLC directory, which
         is public and permanent; ``False`` creates a fully working local
@@ -199,14 +200,18 @@ class Pds:
         are stored before anything is published, and publishing the same
         operation twice is harmless.
         """
-        account = await self._repository.get_account_for_user(matrix_user_id)
+        if label is None:
+            label = self._handle_policy.default_label(matrix_user_id)
+        account = await self._repository.get_account_for_label(label)
+        if account is not None and account.matrix_user_id != matrix_user_id:
+            account = None  # claim_handle_for_user says why
         if account is None:
             claim = await claim_handle_for_user(
                 self._repository,
                 self._handle_policy,
                 self._handle_prober,
                 matrix_user_id=matrix_user_id,
-                server_name=self._server_name,
+                label=label,
             )
             rotation_key = await self._rotation_key()
             signing_key = SigningKey.generate()

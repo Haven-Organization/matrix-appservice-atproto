@@ -41,6 +41,7 @@ from bridge.remote_accounts import ensure_ghost
 from bridge.repository import Account, ChatRoom, PublishedMedia
 from bridge.spaces import add_room_to_space
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +205,8 @@ async def maybe_start_chat_from_invite(request: Request, event: dict) -> bool:
     room_id = event.get("room_id", "")
     inviter = event.get("sender", "")
     account = await repository.get_account_for_user(inviter)
+    if account is not None and not await may_use_bridge(app, inviter):
+        account = None
     if account is None or await repository.get_remote_account_for_room(room_id) is not None:
         return True  # nothing to chat as, or just a ghost being put in its own room
     if await repository.get_chat_room_for_room(room_id) is not None or await repository.get_chat_room(account.did, did):
@@ -250,6 +253,8 @@ async def maybe_send_chat_message(request: Request, event: dict) -> bool:
     account = await repository.get_account(chat.local_did)
     if account is None or event.get("sender") != account.matrix_user_id or not event_id:
         return True  # only the chat's owner speaks for it
+    if not await may_use_bridge(app, account.matrix_user_id):
+        return True  # a user of another homeserver whose access was taken away
     content = event.get("content") or {}
     if "m.new_content" in content:
         return True  # an edit: chat messages can't be edited
@@ -324,6 +329,8 @@ async def maybe_send_chat_reaction(request: Request, event: dict) -> bool:
     account = await repository.get_account(chat.local_did)
     message_id = await repository.get_chat_message_for_event(str(relates_to.get("event_id") or ""))
     if account is None or event.get("sender") != account.matrix_user_id or not message_id or not key or not event_id:
+        return True
+    if not await may_use_bridge(app, account.matrix_user_id):
         return True
     if await repository.get_value(f"chat_reaction:{event_id}") is not None:
         return True  # a transaction Synapse delivered twice

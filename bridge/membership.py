@@ -23,6 +23,7 @@ from bridge.spaces import (
     remove_room_from_space,
 )
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,8 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     local user's Profile Room only if it is that user's own. Letting
     someone in never follows the account for them -- only ``follow`` does
     that. Knocks from other homeservers are left for someone inside to
-    answer, unless ``bridge.accept_federated_knocks`` is on."""
+    answer, unless ``bridge.accept_federated_knocks`` is on or the knocker
+    has a grant to use the bridge (``bridge.third_party``)."""
     if event.get("type") != "m.room.member" or (event.get("content") or {}).get("membership") != "knock":
         return False
     room_id = event.get("room_id", "")
@@ -106,7 +108,11 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     config = request.app.state.config
     if not room_id or not knocker or is_bot_user(config, knocker):
         return False
-    if knocker.split(":", 1)[-1] != config.synapse.server_name and not config.bridge.accept_federated_knocks:
+    if (
+        knocker.split(":", 1)[-1] != config.synapse.server_name
+        and not config.bridge.accept_federated_knocks
+        and not await may_use_bridge(request.app, knocker)
+    ):
         return False
     repository = request.app.state.repository
     remote = await repository.get_remote_account_for_room(room_id)
@@ -139,10 +145,10 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
     config = request.app.state.config
     if not room_id or not user or is_bot_user(config, user):
         return False
-    if user.split(":", 1)[-1] != config.synapse.server_name:
+    app = request.app
+    if not await may_use_bridge(app, user):
         return False
 
-    app = request.app
     repository = app.state.repository
     profile_account = await repository.get_account_for_profile_room(room_id)
     if profile_account is not None and profile_account.matrix_user_id == user:
@@ -177,7 +183,9 @@ async def maybe_handle_leave(request: Request, event: dict) -> bool:
     if remote is None:
         return False
     await remove_room_from_space(app, user, remote.room_id)
-    account = await repository.get_account_for_user(user)
-    if account is not None and await unfollow(app, account, remote.did):
-        logger.info("%s left %s: unfollowed %s", user, remote.room_id, remote.handle)
+    # Every identity of theirs: the room is where its posts reach them,
+    # whichever of their identities follows it.
+    for account in await repository.list_accounts_for_user(user):
+        if await unfollow(app, account, remote.did):
+            logger.info("%s left %s: %s unfollowed %s", user, remote.room_id, account.did, remote.handle)
     return True

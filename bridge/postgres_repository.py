@@ -23,8 +23,16 @@ from functools import lru_cache
 from typing import Any, Callable, Iterable
 
 import psycopg2
+from psycopg2 import sql
 
-from bridge.sqlite_repository import _ADDED_COLUMNS, _INDEXES, _SCHEMA, _STARTUP_FIXUPS, SqliteBridgeRepository
+from bridge.sqlite_repository import (
+    _ADDED_COLUMNS,
+    _INDEXES,
+    _ONE_PER_USER_TABLES,
+    _SCHEMA,
+    _STARTUP_FIXUPS,
+    SqliteBridgeRepository,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +52,33 @@ def postgres_schema() -> str:
         .replace(" INTEGER", " BIGINT")
         .replace(" TEXT", ' TEXT COLLATE "C"')
     )
+
+
+# The UNIQUE constraints on exactly one column of a table, by the column's
+# name: looked up rather than assumed, as a constraint's name is whatever
+# Postgres chose when the table was created.
+_SINGLE_COLUMN_UNIQUE = """
+SELECT c.conname
+FROM pg_constraint c
+JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+WHERE c.conrelid = to_regclass(%s)
+  AND c.contype = 'u'
+  AND array_length(c.conkey, 1) = 1
+  AND a.attname = %s
+"""
+
+
+def drop_unique_user(cursor: Any, table: str) -> list[str]:
+    """Drop any UNIQUE constraint on ``table``'s matrix_user_id alone (from
+    when a Matrix user could have only one account). Returns the names of
+    the constraints dropped; none once done, so it is safe to run on every
+    startup."""
+    cursor.execute(_SINGLE_COLUMN_UNIQUE, (table, "matrix_user_id"))
+    names = [row[0] for row in cursor.fetchall()]
+    for name in names:
+        cursor.execute(sql.SQL("ALTER TABLE {} DROP CONSTRAINT {}").format(sql.Identifier(table), sql.Identifier(name)))
+        logger.info("Dropped constraint %s on %s: a Matrix user may have several accounts now", name, table)
+    return names
 
 
 @lru_cache(maxsize=512)
@@ -89,6 +124,8 @@ class PostgresBridgeRepository(SqliteBridgeRepository):
             for table, column, definition in _ADDED_COLUMNS:
                 definition = definition.replace("TEXT", 'TEXT COLLATE "C"')
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}")
+            for table in _ONE_PER_USER_TABLES:
+                drop_unique_user(cursor, table)
             cursor.execute(_INDEXES)
             for statement in _STARTUP_FIXUPS:
                 cursor.execute(statement)

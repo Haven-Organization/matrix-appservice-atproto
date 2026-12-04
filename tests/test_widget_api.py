@@ -22,6 +22,7 @@ from bridge.atproto.handles import HandlePolicy
 from bridge.atproto.identity import Fetched
 from bridge.bridge_settings import KEY_PREFIX
 from bridge.config import load_config
+from bridge.domains import HandleDomains
 from bridge.post_lookup import PostRef
 from bridge.repository import Account, MirroredPost, RemoteAccount
 from bridge.sqlite_repository import SqliteBridgeRepository
@@ -165,7 +166,7 @@ def env(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(widget.router)
     app.include_router(browse.router)
-    policy = HandlePolicy("example.org", reserved=[], allowed=[], infrastructure=set())
+    policy = HandleDomains(HandlePolicy("example.org", reserved=[], allowed=[], infrastructure=set()), server_name="example.org")
     app.state.base_config = config
     app.state.config = config
     app.state.repository = repository
@@ -642,6 +643,31 @@ def test_the_default_profile_is_described(env, monkeypatch):
     assert profile()["problem"] is None
 
 
+def test_the_context_names_the_active_identity(env):
+    add_account(env)
+    work = replace(_work_account(), did="did:plc:workworkworkworkworkwork")
+    _run(env, env.repository.create_account(work))
+
+    def context():
+        return env.client.get("/widget/api/context", headers=auth()).json()
+
+    first = context()
+    assert first["own_handle"] == "alice.example.org"
+    assert [(i["handle"], i["active"], i["has_profile_room"]) for i in first["identities"]] == [
+        ("alice.example.org", True, True), ("work.example.org", False, False),
+    ]
+    _run(env, env.repository.set_active_did(USER, work.did))
+    assert context()["own_handle"] == "work.example.org"
+    assert [i["active"] for i in context()["identities"]] == [False, True]
+
+
+def _work_account():
+    return Account(
+        did="", matrix_user_id=USER, label="work", signing_key_hex="00" * 32, genesis_operation="{}",
+        plc_registered=True, active=True, rev="", commit_cid="", commit_block=b"", data_cid="", created_at="2026-11-28",
+    )
+
+
 def test_only_an_avatar_image_is_served(env, monkeypatch):
     kind = {"type": "image/png"}
 
@@ -689,3 +715,26 @@ def test_choosing_a_room(env):
     assert chosen("!other:example.org").status_code == 403
     assert chosen("nothing").status_code == 400 and chosen("!a/../../x:example.org").status_code == 400
     assert env.client.get("/widget/api/room", params={"room": PROFILE_ROOM}).status_code == 401
+
+
+def test_a_grant_makes_a_user_of_another_homeserver_a_user(env, monkeypatch):
+    from bridge import widget_outsiders
+
+    async def verify(request, server, token):
+        return "@u:them.example"
+
+    monkeypatch.setattr(widget_outsiders, "verify", verify)
+    config = env.app.state.config
+    monkeypatch.setattr(env.app.state, "config", replace(config, bridge=replace(config.bridge, widget_other_homeservers=True)))
+    _run(env, env.repository.add_third_party_allow("mxid", "@u:them.example", "full", granted_by=ADMIN, now="t"))
+    answer = env.client.post("/widget/api/session", json={"access_token": "t", "matrix_server_name": "them.example"}).json()
+    assert answer["outsider"] is False
+    headers = {"Authorization": f"Bearer {answer['session_id']}"}
+    context = env.client.get("/widget/api/context", headers=headers).json()
+    assert context["profile"]["access"] == "eligible" and context["profile"]["handle"] == "@u--them-example.example.org"
+    assert context["identities"] == []
+    follow = lambda: env.client.post("/widget/api/follow", json={"room_id": "", "handle": ""}, headers=headers)
+    assert follow().status_code == 200
+    # Taken away: their actions are refused at once.
+    _run(env, env.repository.set_third_party_ban("@u:them.example", granted_by=ADMIN, now="t"))
+    assert follow().status_code == 403

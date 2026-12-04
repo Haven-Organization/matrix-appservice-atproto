@@ -23,7 +23,6 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from bridge.atproto.handle_probe import HandleRoutingProber, ProbeResult
-from bridge.atproto.handles import HandlePolicy, infrastructure_labels
 from bridge.admin_routes import router as admin_router
 from bridge.appservice_routes import router as appservice_router
 from bridge.atproto.firehose import Firehose
@@ -45,6 +44,7 @@ from bridge.remote_accounts import apply_room_settings
 from bridge.room_widget import add_missing_widgets
 from bridge.widget import router as widget_router
 from bridge.additional_domains import AdditionalDomainHosts
+from bridge.domains import AdditionalLabelHosts, HandleDomains, build_handle_domains
 from bridge.widget_ui import WidgetCors
 from bridge.widget_browse import router as widget_browse_router
 from bridge.repository import BridgeRepository
@@ -146,13 +146,9 @@ class PublicCors:
         await (self._cors if public else self._app)(scope, receive, send)
 
 
-def build_handle_policy(config: BridgeConfig) -> HandlePolicy:
-    return HandlePolicy(
-        config.bridge.domain,
-        reserved=config.handles.reserved,
-        allowed=config.handles.allowed,
-        infrastructure=infrastructure_labels(config.bridge.domain, config.bridge.public_base_url),
-    )
+def build_handle_policy(config: BridgeConfig) -> HandleDomains:
+    """The handle rules of every domain (see ``bridge.domains``)."""
+    return build_handle_domains(config)
 
 
 def build_handle_prober(http_client: httpx.AsyncClient, config: BridgeConfig) -> HandleRoutingProber | None:
@@ -177,24 +173,26 @@ async def _startup_room_passes(app: FastAPI) -> None:
             logger.exception("Startup pass %s failed", room_pass.__name__)
 
 
-async def _wildcard_self_check(prober: HandleRoutingProber, domain: str) -> None:
-    """Tell the operator at startup whether ``*.{domain}`` is set up, rather
-    than leaving them to find out when the first user is refused a handle."""
+async def _wildcard_self_check(prober: HandleRoutingProber, domains: list[str]) -> None:
+    """Tell the operator at startup whether ``*.<domain>`` is set up for
+    each domain handles are named under, rather than leaving them to find
+    out when the first user is refused a handle."""
     await asyncio.sleep(_WILDCARD_SELF_CHECK_DELAY)
-    label = f"probe-{secrets.token_hex(6)}"
-    result = await prober.probe(label)
-    if result is ProbeResult.ROUTED:
-        logger.info("Wildcard handle routing for *.%s reaches this bridge", domain)
-    else:
-        logger.warning(
-            "Wildcard handle routing check failed (%s.%s: %s). No handle can be granted until a "
-            "*.%s DNS record and TLS certificate route to this bridge with the Host header intact "
-            "-- see deploy/nginx.conf.example.",
-            label,
-            domain,
-            result.value,
-            domain,
-        )
+    for domain in domains:
+        label = f"probe-{secrets.token_hex(6)}"
+        result = await prober.probe_host(f"{label}.{domain}")
+        if result is ProbeResult.ROUTED:
+            logger.info("Wildcard handle routing for *.%s reaches this bridge", domain)
+        else:
+            logger.warning(
+                "Wildcard handle routing check failed (%s.%s: %s). No handle can be granted until a "
+                "*.%s DNS record and TLS certificate route to this bridge with the Host header intact "
+                "-- see deploy/nginx.conf.example.",
+                label,
+                domain,
+                result.value,
+                domain,
+            )
 
 
 def create_app(
@@ -244,7 +242,6 @@ def create_app(
             handle_policy=app.state.handle_policy,
             handle_prober=app.state.handle_prober,
             http_client=app.state.service_client,
-            server_name=config.synapse.server_name,
             public_base_url=config.bridge.public_base_url,
             plc_directory=config.atproto.plc_directory,
             relays=effective.atproto.relays,
@@ -268,7 +265,7 @@ def create_app(
             )
 
         self_check_task = (
-            asyncio.create_task(_wildcard_self_check(app.state.handle_prober, config.bridge.domain))
+            asyncio.create_task(_wildcard_self_check(app.state.handle_prober, app.state.handle_policy.domains))
             if app.state.handle_prober is not None
             else None
         )
@@ -310,6 +307,7 @@ def create_app(
     app.add_middleware(PublicCors)
     app.add_middleware(WidgetCors)
     app.add_middleware(AdditionalDomainHosts)
+    app.add_middleware(AdditionalLabelHosts)
     app.include_router(atproto_router)
     app.include_router(xrpc_router)
     app.include_router(admin_router)

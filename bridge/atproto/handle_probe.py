@@ -57,7 +57,11 @@ class HandleRoutingProber:
         return hmac.new(self._secret, message, hashlib.sha256).hexdigest()
 
     async def probe(self, label: str) -> ProbeResult:
-        host = f"{label}.{self._domain}"
+        return await self.probe_host(f"{label}.{self._domain}")
+
+    async def probe_host(self, host: str) -> ProbeResult:
+        """``probe`` for a whole hostname: a handle on any of the bridge's
+        domains."""
         nonce = secrets.token_hex(16)
         try:
             # Redirects are deliberately not followed: a foreign vhost that

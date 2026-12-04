@@ -65,6 +65,7 @@ from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space, replace_user_space
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
@@ -82,16 +83,19 @@ def _bearer(request: Request) -> str:
 
 
 async def require_local_user(request: Request) -> None:
-    """Every action here is one a command does, and those are only for this
-    homeserver's users (``bridge.commands``). Checked for all of them in
-    one place, as the handlers they share don't check."""
-    if request.method in ("GET", "HEAD", "OPTIONS") or request.url.path.startswith(_OPEN_TO_ALL):
+    """Every action here is one a command does, so it is for whom the
+    commands are (``bridge.commands``): this homeserver's users, and those
+    of other homeservers with a grant (``bridge.third_party``). Checked for
+    all of them in one place, as the handlers they share don't check.
+    Deleting an identity is always up to its owner, grant or not."""
+    path = request.url.path
+    if request.method in ("GET", "HEAD", "OPTIONS") or path.startswith(_OPEN_TO_ALL):
         return
     entry = _sessions.get(_bearer(request))
-    server = request.app.state.config.synapse.server_name
     # Without a session, refused by the route itself.
-    if entry is not None and entry[0].split(":", 1)[-1] != server:
-        raise HTTPException(403, f"This is only for users of {server}.")
+    if entry is None or path == "/widget/api/delete_profile" or await may_use_bridge(request.app, entry[0]):
+        return
+    raise HTTPException(403, f"This is only for users of {request.app.state.config.synapse.server_name}.")
 
 
 # About the room they name, which the user chose.
@@ -210,6 +214,8 @@ async def widget_session(request: Request) -> JSONResponse:
             raise HTTPException(403, "Could not verify who you are with the homeserver.")
     elif config.bridge.widget_other_homeservers:
         user = await widget_outsiders.verify(request, server_name, access_token)
+        # Someone with a grant is a user of the bridge like a local one.
+        outsider = not await may_use_bridge(request.app, user)
     else:
         raise HTTPException(403, f"This widget only works for accounts on {config.synapse.server_name}.")
     return JSONResponse({
@@ -233,21 +239,22 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
     (``access``: "eligible" or "none"; ``problem``: why it would be refused)."""
     app = request.app
     localpart, _, server = user.removeprefix("@").partition(":")
-    local = server == app.state.config.synapse.server_name
+    local = await may_use_bridge(app, user)
     problem = None
     if own is not None:
         handle = app.state.pds.handle_of(own)
     elif local:
         # As claim_handle_for_user decides, short of reaching the hostname.
-        claim = await app.state.repository.get_handle_claim_for_user(user)
-        label = claim.label if claim is not None else label_for_localpart(localpart)
-        if claim is None:
-            rejection = app.state.handle_policy.check(label)
+        policy = app.state.handle_policy
+        label = policy.default_label(user)
+        claim = await app.state.repository.get_handle_claim(label)
+        if claim is None or claim.matrix_user_id != user:
+            rejection = policy.namespace_problem(user, label) or policy.check(label)
             if rejection is not None:
                 problem = rejection.message
-            elif await app.state.repository.get_handle_claim(label) is not None:
-                problem = f"'{label}' is already another user's handle."
-        handle = app.state.handle_policy.handle_for_label(label)
+            elif claim is not None:
+                problem = f"'{policy.handle_for_label(label)}' is already another user's handle."
+        handle = policy.handle_for_label(label)
     else:
         handle = f"{label_for_localpart(localpart)}.{server}"
     return {
@@ -263,6 +270,11 @@ async def widget_context(request: Request) -> JSONResponse:
     config = app.state.config
     repository = app.state.repository
     own = await repository.get_account_for_user(user)
+    identities = [
+        {"handle": app.state.pds.handle_of(account), "did": account.did, "active": own is not None and account.did == own.did,
+         "has_profile_room": bool(account.profile_room_id)}
+        for account in await repository.list_accounts_for_user(user)
+    ]
 
     return JSONResponse(
         {
@@ -272,8 +284,11 @@ async def widget_context(request: Request) -> JSONResponse:
             "has_profile_room": own is not None and bool(own.profile_room_id),
             "can_import": await may_import(app, user),
             "profile": await _default_profile(request, user, own),
+            # The active identity's: what acts for them outside their
+            # Profile Rooms. Every identity is in "identities".
             "own_handle": app.state.pds.handle_of(own) if own is not None else None,
-            "domain": config.bridge.domain,
+            "identities": identities,
+            "domain": app.state.handle_policy.user_domain(user),
             "backfill_default_count": config.atproto.follow_backfill_count,
             "command_prefix": config.appservice.command_prefix,
         },
