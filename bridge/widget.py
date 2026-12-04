@@ -51,6 +51,7 @@ from bridge.commands import (
     _handle_chat,
     _handle_create_profile,
     _handle_follow,
+    _handle_id,
     _handle_import_follows,
     import_needs_profile,
     may_import,
@@ -60,6 +61,7 @@ from bridge.commands import (
     parse_follows_list,
     run_follows_import,
 )
+from bridge import grants
 from bridge.follows import invite_to_room, run_in_background
 from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
@@ -270,11 +272,7 @@ async def widget_context(request: Request) -> JSONResponse:
     config = app.state.config
     repository = app.state.repository
     own = await repository.get_account_for_user(user)
-    identities = [
-        {"handle": app.state.pds.handle_of(account), "did": account.did, "active": own is not None and account.did == own.did,
-         "has_profile_room": bool(account.profile_room_id)}
-        for account in await repository.list_accounts_for_user(user)
-    ]
+    policy = app.state.handle_policy
 
     return JSONResponse(
         {
@@ -287,13 +285,48 @@ async def widget_context(request: Request) -> JSONResponse:
             # The active identity's: what acts for them outside their
             # Profile Rooms. Every identity is in "identities".
             "own_handle": app.state.pds.handle_of(own) if own is not None else None,
-            "identities": identities,
-            "domain": app.state.handle_policy.user_domain(user),
+            "identities": await _identities(app, user),
+            # How many identities they may have (admins any number), and
+            # what a new one named "name" would be called.
+            "max_identities": config.bridge.max_identities_per_user,
+            "handle_example": policy.handle_for_label(policy.requested_label(user, "name") or policy.default_label(user)),
+            "domain": policy.user_domain(user),
             "backfill_default_count": config.atproto.follow_backfill_count,
             "command_prefix": config.appservice.command_prefix,
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+async def _identities(app: Any, user: str) -> list[dict[str, Any]]:
+    """The user's identities, numbered as ``]id`` numbers them."""
+    active = await app.state.repository.get_account_for_user(user)
+    return [
+        {
+            "number": number, "handle": app.state.pds.handle_of(account), "did": account.did,
+            "active": active is not None and account.did == active.did,
+            "has_profile_room": bool(account.profile_room_id), "profile_room": account.profile_room_id or None,
+        }
+        for number, account in enumerate(await app.state.repository.list_accounts_for_user(user), start=1)
+    ]
+
+
+@router.get("/widget/api/identities")
+async def widget_identities(request: Request) -> JSONResponse:
+    """Every Bluesky identity the user has, and which is active: what
+    ``]id list`` says. The same list is in the context."""
+    user = _session_user(request)
+    return JSONResponse({"identities": await _identities(request.app, user)}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/widget/api/identities/switch")
+async def widget_identities_switch(request: Request) -> JSONResponse:
+    """Make one of the user's identities the active one, as ``]id <n|handle>``."""
+    body = await _json(request)
+    identity = str(body.get("identity") or "").strip()
+    if not identity or " " in identity or identity.lower() == "list":
+        raise HTTPException(400, "Which identity? Give its number or handle.")
+    return await _dispatch(request, "", _handle_id, argument=identity)
 
 
 async def _room_details(request: Request, user: str, room_id: str) -> dict[str, Any]:
@@ -519,7 +552,19 @@ async def widget_backfill(request: Request) -> JSONResponse:
 
 @router.post("/widget/api/create_profile")
 async def widget_create_profile(request: Request) -> JSONResponse:
-    return await _dispatch(request, "", _handle_create_profile)
+    """``]create profile``, or with ``custom_id`` (a handle) ``]create
+    profile <handle>``: one more identity. ``created`` says whether there
+    is a new one; if not, the bot's answer says why."""
+    body = await _json(request)
+    custom_id = body.get("custom_id") or ""
+    if not isinstance(custom_id, str) or len(custom_id.split()) > 1:
+        raise HTTPException(400, "A handle has no spaces.")
+    user = _session_user(request)
+    repository = request.app.state.repository
+    before = len(await repository.list_accounts_for_user(user))
+    await _dispatch(request, "", _handle_create_profile, argument=custom_id.strip())
+    created = len(await repository.list_accounts_for_user(user)) > before
+    return JSONResponse({"ok": True, "created": created})
 
 
 async def _danger(request: Request, action: str) -> JSONResponse:
@@ -809,6 +854,61 @@ async def _admin(request: Request) -> str:
     if not await is_admin(request.app, user):
         raise HTTPException(403, "Only a bridge admin can do this.")
     return user
+
+
+@router.get("/widget/api/admin/grants")
+async def widget_admin_grants(request: Request) -> JSONResponse:
+    """Every third-party access grant and ban, as ``]allowed`` lists them."""
+    await _admin(request)
+    grants = await request.app.state.repository.list_third_party_allows()
+    return JSONResponse(
+        {
+            "third_party_access": request.app.state.config.bridge.third_party_access,
+            # What a grant's "domain" may be, the primary one first.
+            "domains": request.app.state.handle_policy.domains,
+            "grants": [
+                {
+                    "rule_type": g.rule_type, "value": g.value, "tier": g.tier,
+                    "granted_by": g.granted_by, "granted_at": g.granted_at, "domain": g.domain,
+                }
+                for g in grants
+            ],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _grant_argument(request: Request, body: dict[str, Any], *, with_domain: bool) -> str:
+    """What follows ``]allow``/``]disallow`` for this request."""
+    rule_type, value = body.get("rule_type"), body.get("value")
+    if rule_type not in grants.RULE_TYPES or not isinstance(value, str) or not value.strip() or len(value.split()) > 1:
+        raise HTTPException(400, f"rule_type must be one of {', '.join(grants.RULE_TYPES)}, and a value is required.")
+    argument = f"{rule_type} {value.strip()}"
+    domain = body.get("domain")
+    if with_domain and isinstance(domain, str) and domain.strip():
+        domain = domain.strip().lower().rstrip(".")
+        domains = request.app.state.handle_policy.domains
+        if domain not in domains:
+            raise HTTPException(400, f"{domain} isn't one of this bridge's domains ({', '.join(domains)}).")
+        argument += f" domain {domain}"
+    return argument
+
+
+@router.post("/widget/api/admin/allow")
+async def widget_admin_allow(request: Request) -> JSONResponse:
+    """As ``]allow``: a user at once, a homeserver once the admin replies
+    "confirm" to the warning in their notifications room."""
+    await _admin(request)
+    body = await _json(request)
+    return await _dispatch(request, "", grants.handle_allow, argument=_grant_argument(request, body, with_domain=True))
+
+
+@router.post("/widget/api/admin/disallow")
+async def widget_admin_disallow(request: Request) -> JSONResponse:
+    """As ``]disallow``: bans a user, or takes a homeserver's grant away."""
+    await _admin(request)
+    body = await _json(request)
+    return await _dispatch(request, "", grants.handle_disallow, argument=_grant_argument(request, body, with_domain=False))
 
 
 @router.get("/widget/api/admin/identities")
@@ -1404,7 +1504,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
     return {
       matrix_user_id: user, is_admin: false, has_profile: false, has_profile_room: false, can_import: false,
       profile: { access: "none", handle: user ? "@" + label + "." + server : "", problem: null, custom: false, display_name: localpart },
-      own_handle: null, domain: "", backfill_default_count: 0, command_prefix: "]", no_bridge: bridge.why || "none",
+      own_handle: null, identities: [], max_identities: 0, handle_example: "", domain: "", backfill_default_count: 0, command_prefix: "]",
+      no_bridge: bridge.why || "none",
     };
   }
   function rememberHints() {
@@ -1420,7 +1521,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // A profile or thread drilled into from any tab; "Back" returns to the tab.
   let profileView = null;
   let threadView = null;
-  let adminSubTab = "identities";
+  // The "New identity" page, drawn over the tab like those two.
+  let createIdentityView = false;
+  let adminSubTab = "access";
   let settingsSubTab = "general";
   let mobileMenuOpen = false;
 
@@ -1436,19 +1539,89 @@ _PAGE = Page(build_page(r"""<!doctype html>
     renderSidebar();
   }
 
+  function clearOverlays() {
+    profileView = null; threadView = null; createIdentityView = false;
+  }
+
+  function identities() { return (ctx && ctx.identities) || []; }
+
+  // Admins may have any number, as the command allows.
+  function canCreateMore() {
+    return ctx.has_profile && (ctx.is_admin || identities().length < ctx.max_identities);
+  }
+
   function renderIdentityCard(bar) {
     if (!ctx) return;
-    function openTab(tab) {
-      currentTab = tab; profileView = null; threadView = null; mobileMenuOpen = false;
-      render();
-    }
     if (!ctx.has_profile) {
-      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", () => openTab("profile")));
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", openProfileTab));
       return;
     }
     const p = identityState.profile || {};
     const name = p.display_name || p.handle || ctx.own_handle || "";
-    bar.appendChild(identityCard(avatarEl(p.avatar_url, name), name || "…", "@" + (p.handle || ctx.own_handle || ""), () => openTab("profile"), false));
+    const others = identities().filter((i) => !i.active);
+    // Nothing to choose with one identity and no room for another.
+    const hasDropdownContent = others.length > 0 || canCreateMore();
+    bar.appendChild(identityCard(avatarEl(p.avatar_url, name), name || "…", "@" + (p.handle || ctx.own_handle || ""),
+      hasDropdownContent ? () => openIdentitySwitchModal(others) : null));
+  }
+
+  function switchIdentity(i, btn) {
+    if (btn) btn.disabled = true;
+    return api("/widget/api/identities/switch", { method: "POST", body: { identity: String(i.number) } })
+      .then(() => loadContext()).catch((e) => toast(e.message, false))
+      .finally(() => { if (btn) btn.disabled = false; });
+  }
+
+  function openIdentitySwitchModal(others) {
+    const body = modalBody("Switch identity");
+    const list = el("div", { class: "menu-list" });
+    others.forEach((i) => {
+      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); switchIdentity(i); } },
+        [icon("user-profile"), el("span", { class: "label", text: "@" + i.handle })]));
+    });
+    if (canCreateMore()) {
+      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); openCreateIdentity(); } },
+        [icon("plus"), el("span", { class: "label", text: "New identity" })]));
+    }
+    body.appendChild(list);
+    openModal(body);
+  }
+
+  function openCreateIdentity() {
+    clearOverlays();
+    createIdentityView = true;
+    mobileMenuOpen = false;
+    render();
+  }
+
+  function renderCreateIdentityPage(app) {
+    const page = bleedPage(() => { createIdentityView = false; render(); });
+    const error = errorBox();
+    const input = el("input", { type: "text", onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); submitBtn.click(); } } });
+    const submitBtn = primaryButton("Create", () => {
+      error.hide();
+      if (!input.value.trim()) { error.show("Choose a handle first."); return; }
+      submitBtn.disabled = true;
+      api("/widget/api/create_profile", { method: "POST", body: { custom_id: input.value.trim() } })
+        .then((data) => {
+          if (!data.created) { error.show((data.messages || []).join(" ") || "It wasn't created."); return; }
+          toast("Identity created.", true);
+          createIdentityView = false;
+          return loadContext();
+        })
+        .catch((e) => error.show(e.message))
+        .finally(() => { submitBtn.disabled = false; });
+    });
+    const limit = ctx.is_admin ? "" : " You can have " + ctx.max_identities + " in all.";
+    page.appendChild(el("div", { class: "pad" }, [
+      el("h2", { text: "New identity" }),
+      el("div", { class: "sub", text: "Pick a handle: letters, numbers and hyphens. It becomes your Bluesky handle, like " +
+        (ctx.handle_example || "name." + ctx.domain) + ", and gets its own Profile Room." + limit }),
+      el("div", { class: "row" }, [field("handle", input), submitBtn]),
+      error,
+    ]));
+    app.appendChild(page);
+    setTimeout(() => input.focus(), 0);
   }
 
   function renderSidebar() {
@@ -1456,12 +1629,12 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const bar = document.getElementById("sidebar-nav");
     bar.innerHTML = "";
     bar.appendChild(navItem("close", "Close", false, () => { mobileMenuOpen = false; render(); }, "menu-close"));
-    const anyOverlayShowing = !!(profileView || threadView);
+    const anyOverlayShowing = !!(profileView || threadView || createIdentityView);
     NAV_ITEMS.forEach((t) => {
       if (t.id === "admin" && !known().is_admin) return;
       bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab, () => {
         currentTab = t.id;
-        profileView = null; threadView = null;
+        clearOverlays();
         mobileMenuOpen = false;
         render();
       }));
@@ -1479,7 +1652,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     app.innerHTML = "";
     if (connectError) { renderConnectError(app); return; }
 
-    const goingToHome = !profileView && !threadView && currentTab === "home";
+    const goingToHome = !profileView && !threadView && !createIdentityView && currentTab === "home";
     if (!goingToHome && window.__homeScrollHandler) {
       window.removeEventListener("scroll", window.__homeScrollHandler);
       window.__homeScrollHandler = null;
@@ -1489,6 +1662,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     if (!ctx) { app.appendChild(connectingNode()); return; }
     if (profileView) { renderProfilePage(app, profileView); return; }
     if (threadView) { renderThreadPage(app, threadView); return; }
+    if (createIdentityView) { renderCreateIdentityPage(app); return; }
     if (currentTab === "profile") renderOwnProfileTab(app);
     else if (currentTab === "settings") renderSettingsTab(app);
     else if (currentTab === "admin" && ctx.is_admin) renderAdminTab(app);
@@ -1956,8 +2130,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   function openAccountProfile(actor) {
     if (!actor) return;
+    clearOverlays();
     profileView = { actor: actor };
-    threadView = null;
     mobileMenuOpen = false;
     render();
     window.scrollTo(0, 0);
@@ -1965,8 +2139,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   function openThreadView(uri) {
     if (!uri) return;
+    clearOverlays();
     threadView = { uri: uri };
-    profileView = null;
     mobileMenuOpen = false;
     render();
     window.scrollTo(0, 0);
@@ -1979,7 +2153,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // -- without a profile -----------------------------------------------------------
 
   const REPOSITORY = "https://github.com/Haven-Organization/matrix-appservice-atproto";
-  function openProfileTab() { currentTab = "profile"; profileView = null; threadView = null; mobileMenuOpen = false; render(); }
+  function openProfileTab() { currentTab = "profile"; clearOverlays(); mobileMenuOpen = false; render(); }
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
@@ -2037,12 +2211,38 @@ _PAGE = Page(build_page(r"""<!doctype html>
           el("div", { class: "profile-stat", text: "Posts: " + s.posts_count }),
         ])],
       }));
+      const more = el("div", { class: "profile-body" });
+      renderIdentitiesCard(more);
+      page.appendChild(more);
       if (s.indexed) renderProfilePostFeed(page, s.did);
     }
     refresh().catch(() => {
       page.innerHTML = "";
       page.appendChild(loadingNote("Couldn't load your profile."));
     });
+  }
+
+  // Every identity of the user's, the active one marked, as "]id list".
+  function renderIdentitiesCard(page) {
+    const list = el("div", { class: "list" });
+    identities().forEach((i) => {
+      const who = "@" + i.handle;
+      list.appendChild(el("div", { class: "list-item" }, [
+        el("div", { class: "meta" }, [
+          el("div", { class: "name wrap" }, [el("span", { text: who }), i.active ? badge("active", true) : null]),
+          el("div", { class: "note", text: "Identity " + i.number + (i.has_profile_room ? "" : " · no Profile Room") }),
+        ]),
+        i.active ? null : small(plainButton("Switch", (e) => switchIdentity(i, e.currentTarget))),
+        i.profile_room ? small(linkButton("Open room", matrixToUrl(i.profile_room, null))) : null,
+        i.profile_room ? moreMenu([
+          { label: "Unlink profile", danger: true, confirm: unlinkProfile(who), run: (btn) => roomAction("/widget/api/unlink_profile", i.profile_room, null, btn, loadContext) },
+          { label: "Delete profile", danger: true, confirm: deleteProfile(who), run: (btn) => roomAction("/widget/api/delete_profile", i.profile_room, null, btn, loadContext) },
+        ], who + " actions") : null,
+      ]));
+    });
+    const children = [el("div", { class: "sub", text: "Your active identity is the one that posts, follows and replies for you outside your Profile Rooms. In a Profile Room, that room's identity does." }), list];
+    if (canCreateMore()) children.push(el("div", { class: "row" }, [plainButton("New identity", openCreateIdentity)]));
+    page.appendChild(section("Your identities", children));
   }
 
   function openEditProfile(s, onSaved) {
@@ -2386,11 +2586,80 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function renderAdminTab(app) {
     const tab = (id, label, iconName) => ({ label: label, icon: iconName, active: adminSubTab === id, onclick: () => { adminSubTab = id; render(); } });
     app.appendChild(pillTabs([
-      tab("identities", "Identities", "user-profile"), tab("rooms", "Rooms", "room"), tab("settings", "Settings", "settings"),
+      tab("access", "Access", "key"), tab("identities", "Identities", "user-profile"), tab("rooms", "Rooms", "room"), tab("settings", "Settings", "settings"),
     ]));
-    if (adminSubTab === "rooms") renderAdminRoomsSubTab(app);
+    if (adminSubTab === "identities") renderAdminIdentitiesSubTab(app);
+    else if (adminSubTab === "rooms") renderAdminRoomsSubTab(app);
     else if (adminSubTab === "settings") renderAdminSettingsSubTab(app);
-    else renderAdminIdentitiesSubTab(app);
+    else renderAdminAccessSubTab(app);
+  }
+
+  // Grants, as "]allow", "]disallow" and "]allowed". Every grant here is
+  // full; a ban outranks the user's homeserver's grant.
+  function renderAdminAccessSubTab(app) {
+    const RULE_TYPES = ["mxid", "homeserver"];
+    const typeSelect = dropdown(RULE_TYPES, "mxid", null, "Rule type");
+    // Which domain a grant puts new identities on: only shown when the
+    // bridge has more than one; "" keeps a grant's stored domain.
+    const domainSelect = dropdown([{ value: "", label: "Domain: keep" }], "", null, "Domain");
+    domainSelect.classList.add("hidden");
+    const valueInput = el("input", { type: "text", placeholder: "@user:example.org or example.org" });
+    const statusLine = el("div", { class: "sub", text: "" });
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
+
+    function grantAction(path, body, btn) {
+      return doAction(path, body, btn).then(loadGrants);
+    }
+    function loadGrants() {
+      api("/widget/api/admin/grants").then((data) => {
+        statusLine.textContent = "Third-party access is currently " + (data.third_party_access ? "ON" : "OFF") + ".";
+        const hasDomains = (data.domains || []).length > 1;
+        if (hasDomains) domainSelect.setOptions([{ value: "", label: "Domain: keep" }].concat(data.domains.map((d) => ({ value: d, label: d }))));
+        domainSelect.classList.toggle("hidden", !hasDomains);
+        list.innerHTML = "";
+        if (!data.grants.length) { list.appendChild(el("div", { class: "muted", text: "No grants yet." })); return; }
+        data.grants.forEach((g) => {
+          const who = { rule_type: g.rule_type, value: g.value };
+          const banned = g.tier === "banned";
+          let button;
+          if (banned) button = plainButton("Unban", (e) => grantAction("/widget/api/admin/allow", who, e.currentTarget));
+          else if (g.rule_type === "mxid") button = dangerButton("Ban", (e) => grantAction("/widget/api/admin/disallow", who, e.currentTarget));
+          else button = dangerButton("Revoke", (e) => grantAction("/widget/api/admin/disallow", who, e.currentTarget));
+          list.appendChild(el("div", { class: "list-item" }, [
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: g.rule_type + ": " + g.value }),
+              el("div", { class: "note", title: fullDateTime(g.granted_at), text: "tier: " + g.tier + (g.domain ? " · on " + g.domain : "") +
+                " · granted by " + g.granted_by + (g.granted_at ? " · " + timeAgo(g.granted_at) : "") }),
+            ]),
+            small(button),
+          ]));
+        });
+      }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+    }
+
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Third-party access" }),
+      el("div", { class: "sub", text: "Let a user or a whole homeserver use this bridge like a user of this server. A homeserver grant asks you to reply \"confirm\" in your notifications room first. Banning a user outranks their homeserver's grant." }),
+      statusLine,
+      el("div", { class: "row" }, [typeSelect, domainSelect]),
+      el("div", { class: "row" }, [
+        valueInput,
+        primaryButton("Grant", (e) => {
+          if (!valueInput.value.trim()) return;
+          const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
+          if (domainSelect.value) body.domain = domainSelect.value;
+          grantAction("/widget/api/admin/allow", body, e.target).then(() => { valueInput.value = ""; });
+        }),
+        // Acts on what is typed, so a user can be banned before they have a grant of their own.
+        dangerButton("Disallow", (e) => {
+          if (!valueInput.value.trim()) return;
+          grantAction("/widget/api/admin/disallow", { rule_type: typeSelect.value, value: valueInput.value.trim() }, e.target)
+            .then(() => { valueInput.value = ""; });
+        }),
+      ]),
+      list,
+    ]));
+    loadGrants();
   }
 
   function renderAdminIdentitiesSubTab(app) {
@@ -2664,7 +2933,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     rememberHints();
     loadIdentityState();
     // Home is drawn already: leave its feed and search box alone.
-    if (first && homeState && currentTab === "home" && !profileView && !threadView) { renderSidebar(); refreshHomeMenu(); }
+    if (first && homeState && currentTab === "home" && !profileView && !threadView && !createIdentityView) { renderSidebar(); refreshHomeMenu(); }
     else render();
   }
 

@@ -64,8 +64,16 @@ _KIND_LABELS = {
 
 
 async def _warn(request: Request, room_id: str, *, action: str, user: str, args: dict[str, Any], headline: str, steps: list[str]) -> None:
-    """Post the warning that a later "confirm" reply acts on."""
+    """Post the warning that a later "confirm" reply acts on. Asked from the
+    widget, which has no room (``room_id`` ""), it goes to the user's
+    notifications room, as the Nostr bridge's confirmations do."""
     config = request.app.state.config
+    if not room_id:
+        room_id = await request.app.state.repository.get_notifications_room(user) or ""
+        if not room_id:
+            await notice(request, "", "That has to be confirmed in a room, and you have no notifications room: use the command.")
+            return
+        await notice(request, "", 'Reply "confirm" to the bot\'s message in your notifications room to go ahead.')
     body = f"⚠️ {headline}\n" + "\n".join(f"- {step}" for step in steps) + '\n\nReply to THIS message with "confirm" to go ahead.'
     formatted = (
         f"<p>⚠️ {html.escape(headline)}</p><ul>"
