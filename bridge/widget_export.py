@@ -14,7 +14,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from bridge.widget import _HLS_FILE, _PAGE
+from bridge.widget_page import HLS_FILE, PAGE
 from bridge.widget_ui import export_bundle
 
 
@@ -29,9 +29,9 @@ def main(argv: list[str]) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
-    files = {"hls.js": _HLS_FILE.read_bytes(), "hls-LICENSE": (_HLS_FILE.parent / "hls-LICENSE").read_bytes()}
+    files = {"hls.js": HLS_FILE.read_bytes(), "hls-LICENSE": (HLS_FILE.parent / "hls-LICENSE").read_bytes()}
     try:
-        written = export_bundle(_PAGE, Path(args.folder), name="Bluesky", files=files, live=args.live)
+        written = export_bundle(PAGE, Path(args.folder), name="Bluesky", files=files, live=args.live)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2

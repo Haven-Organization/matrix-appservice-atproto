@@ -1,0 +1,1846 @@
+"""The widget's page (``GET /widget``): one HTML document, whose CSS and
+script are served as files of their own by ``bridge.widget``.
+
+Its shell, components, styles and helpers are ``bridge.widget_ui``, the
+same files as in the sibling bridges, so the three widgets look and behave
+alike; only the accent color (blue here) and the sections that depend on
+the network differ. It imports only the standard library, so that
+``bridge.widget_export`` runs without the bridge's dependencies.
+"""
+
+from pathlib import Path
+
+from bridge.widget_ui import Page, build_page
+
+# hls.js (Apache-2.0), which plays Bluesky's videos: served at /widget/hls.js
+# and shipped with a bundled copy.
+HLS_VERSION = "1.7.4"
+HLS_FILE = Path(__file__).parent / "widget_vendor" / f"hls-{HLS_VERSION}.min.js"
+_DIRECT_FILE = Path(__file__).parent / "widget_direct.js"
+
+PAGE = Page(build_page(r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bluesky</title>
+<link rel="icon" href="/widget/icon">
+<style>
+/*UI_CSS*/
+  /* Bluesky: blue where Haven is green. */
+  :root { --accent: #1083fe; --accent-hover: #0472e6; --accent-pressed: #0464c9; --accent-subtle: #e3f0ff; --accent-line: #a3cfff; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --accent: #4187eb; --accent-hover: #5e99f0; --accent-pressed: #7aacf4; --accent-subtle: #001e6f; --accent-line: #062d80; }
+  }
+  :root[data-theme="dark"] { --accent: #4187eb; --accent-hover: #5e99f0; --accent-pressed: #7aacf4; --accent-subtle: #001e6f; --accent-line: #062d80; }
+</style>
+</head>
+<body>
+  <div id="shell">
+    <nav id="sidebar"><div id="sidebar-nav"></div></nav>
+    <main id="content"><div id="app"></div></main>
+  </div>
+  <div id="toast" class="toast" role="status"></div>
+  <button id="scroll-top-btn" class="round-btn scroll-top-btn" type="button" title="Scroll to top" aria-label="Scroll to top"></button>
+  <button id="mobile-menu-btn" class="round-btn mobile-menu-btn" type="button" title="Menu" aria-label="Menu"></button>
+
+<script>
+(function () {
+  "use strict";
+  const params = new URLSearchParams(location.search);
+  const widgetId = params.get("widgetId") || "";
+  const theme = params.get("theme") || "";
+  if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
+  else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
+
+/*UI_JS*/
+
+/*DIRECT_JS*/
+
+  const NAVIGATE_CAPABILITY = "org.matrix.msc2931.navigate";
+  let reqCounter = 0;
+  const pending = {};
+
+  window.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.widgetId && widgetId && msg.widgetId !== widgetId) return;
+
+    if (msg.api === "fromWidget" && msg.requestId && pending[msg.requestId] && "response" in msg) {
+      const resolve = pending[msg.requestId];
+      delete pending[msg.requestId];
+      resolve(msg.response);
+      return;
+    }
+    if (msg.api === "toWidget" && msg.action === "capabilities") {
+      window.parent.postMessage(Object.assign({}, msg, { response: { capabilities: [NAVIGATE_CAPABILITY] } }), "*");
+      return;
+    }
+    if (msg.api === "toWidget" && msg.action === "openid_credentials") {
+      window.parent.postMessage(Object.assign({}, msg, { response: {} }), "*");
+      if (openIdResolve) {
+        const resolve = openIdResolve;
+        openIdResolve = null;
+        resolve(msg.data);
+      }
+      return;
+    }
+    if (msg.api === "toWidget" && msg.requestId) {
+      window.parent.postMessage(Object.assign({}, msg, { response: {} }), "*");
+    }
+  });
+
+  function sendFromWidget(action, data, timeoutMs) {
+    return new Promise((resolve) => {
+      const requestId = "req-" + (reqCounter++) + "-" + Date.now();
+      let settled = false;
+      pending[requestId] = (response) => {
+        if (settled) return;
+        settled = true;
+        resolve(response);
+      };
+      window.parent.postMessage({ api: "fromWidget", widgetId, requestId, action, data: data || {} }, "*");
+      if (timeoutMs) {
+        setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          delete pending[requestId];
+          resolve(null);
+        }, timeoutMs);
+      }
+    });
+  }
+
+  function navigateViaWidgetApi(uri) {
+    return sendFromWidget(NAVIGATE_CAPABILITY, { uri }, 2000);
+  }
+
+  document.addEventListener("click", (e) => {
+    const anchor = e.target.closest('a[href^="https://matrix.to/#"]');
+    if (!anchor) return;
+    e.preventDefault();
+    const uri = anchor.href;
+    navigateViaWidgetApi(uri).then((response) => {
+      if (!response || response.error) window.open(uri, "_blank", "noopener");
+    });
+  });
+
+  let openIdResolve = null;
+
+  async function getOpenIdToken() {
+    const first = await sendFromWidget("get_openid", {}, 15000);
+    if (first === null) throw new Error("Timed out waiting for the client to respond. Try Cancel below, or closing and reopening this widget.");
+    if (first.state === "allowed") return first;
+    if (first.state === "blocked") throw new Error("This client denied the identity request.");
+    return new Promise((resolve, reject) => {
+      openIdResolve = resolve;
+      setTimeout(() => {
+        if (openIdResolve) { openIdResolve = null; reject(new Error("Timed out waiting for approval.")); }
+      }, 60000);
+    });
+  }
+
+  sendFromWidget("content_loaded", {});
+
+
+  let sessionId = null;
+  // Someone of another homeserver without a grant here: the bridge loads
+  // nothing for them, so only these are asked of it.
+  let outsider = false;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|direct_login\/)/;
+
+  async function establishSession() {
+    const creds = await getOpenIdToken();
+    const session = await api("/widget/api/session", {
+      method: "POST",
+      body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
+    });
+    if (tooOld(session) || !acceptSession(session)) throw new Error(NO_BRIDGE);
+    sessionId = session.session_id; outsider = !!session.outsider;
+  }
+
+  // A bundled copy older than its bridge has to do without it.
+  function tooOld(session) {
+    if (!(session.api_min > WIDGET_API)) return false;
+    bridge.absent = true;
+    bridge.why = "old";
+    sessionId = null;
+    return true;
+  }
+
+  let sessionRefreshPromise = null;
+  function refreshSession() {
+    if (!sessionRefreshPromise) {
+      sessionRefreshPromise = establishSession().finally(() => { sessionRefreshPromise = null; });
+    }
+    return sessionRefreshPromise;
+  }
+
+  // Requests made before sign-in finishes wait for it, so the page can be
+  // drawn meanwhile. Set by start().
+  let signIn = null;
+
+  async function api(path, opts, _isRetry) {
+    opts = opts || {};
+    if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
+    if (bridge.absent) throw new Error(NO_BRIDGE);
+    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("That needs a profile.");
+    const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
+    if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
+    const body = opts.raw ? opts.raw : (opts.body ? JSON.stringify(opts.body) : undefined);
+    const res = await fetch(bridge.url(path), { method: opts.method || "GET", headers, body });
+    if (res.status === 401 && !_isRetry && path !== "/widget/api/session") {
+      try {
+        await refreshSession();
+        return api(path, opts, true);
+      } catch (e) {  }
+    }
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error(errorMessage(data, res.status));
+    // What the bot says of it, after any "Done."
+    if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
+    return data;
+  }
+
+  function errorMessage(data, status) {
+    const detail = data && data.detail;
+    if (typeof detail === "string" && detail) return detail;
+    if (Array.isArray(detail) && detail.length) {
+      return detail.map((d) => (d && typeof d === "object" && d.msg) ? d.msg : JSON.stringify(d)).join("; ");
+    }
+    if (detail && typeof detail === "object") {
+      try { return JSON.stringify(detail); } catch (e) {}
+    }
+    return "Request failed (" + status + ")";
+  }
+
+  // -- where posts come from: Bluesky itself if the user allows it, or else the bridge --
+
+  const SOURCES = ["public.api.bsky.app"];
+  const permission = sourcePermission("bluesky-bridge-sources", "Load posts straight from Bluesky?",
+    () => "Posts, threads and profiles come from the server below. Loaded straight from there, it sees your IP address, as Bluesky's media servers already do for pictures and videos. " + (outsider ? "They can't be shown here otherwise." : "Otherwise this bridge's server loads them for you."),
+    () => outsider ? "Don't load" : "Use this server");
+
+  // The bridge is asked if the user would rather, or Bluesky couldn't be.
+  async function fromBluesky(load, viaBridge) {
+    // What is asked depends on who they are.
+    if (permission.choice(SOURCES) === null && !sessionId && signIn) await signIn.done.catch(() => {});
+    const allowed = await permission.ask(SOURCES);
+    if (!sessionId && signIn && !allowed) await signIn.done.catch(() => {});
+    if (!allowed && outsider) throw new Error("Posts load straight from Bluesky. Allow that in Settings to see them.");
+    if (!allowed) return viaBridge();
+    try { return await load(); } catch (e) { if (outsider) throw e; return viaBridge(); }
+  }
+
+  // Which of posts are in Matrix isn't waited for: each card is told
+  // (renderPostCard) if its post turns out to be.
+  function lookUpInMatrix(posts) {
+    if (!posts.length) return;
+    const answer = api("/widget/api/known/posts", { method: "POST", body: { uris: posts.map((p) => p.uri) } })
+      .then((data) => data.known, () => ({}));
+    posts.forEach((post) => {
+      post.lookup = answer.then((known) => {
+        const found = known[post.uri];
+        if (found) Object.assign(post, { already_imported: true, matrix_room_id: found.room_id, matrix_event_id: found.event_id });
+        return !!found;
+      });
+    });
+  }
+  function loadTimeline(feed, cursor) {
+    const viaBridge = () => api("/widget/api/browse/timeline?feed=" + encodeURIComponent(feed) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+    if (feed === "following") return viaBridge(); // asked as the user
+    return fromBluesky(async () => {
+      const data = await direct.timeline(feed, cursor);
+      lookUpInMatrix(data.posts);
+      return data;
+    }, viaBridge);
+  }
+  function loadThread(uri) {
+    return fromBluesky(async () => {
+      const data = await direct.thread(uri);
+      lookUpInMatrix(data.ancestors.concat([data.post], data.replies, data.replies.map((r) => r.op_reply)).filter(Boolean));
+      return data;
+    }, () => api("/widget/api/browse/thread?uri=" + encodeURIComponent(uri)));
+  }
+  function loadProfilePosts(actor, cursor) {
+    return fromBluesky(async () => {
+      const data = await direct.profilePosts(actor, cursor);
+      lookUpInMatrix(data.posts);
+      return data;
+    }, () => api("/widget/api/browse/profile/posts?actor=" + encodeURIComponent(actor) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")));
+  }
+  function loadProfile(actor) {
+    return fromBluesky(async () => {
+      const profile = await direct.profile(actor.trim().replace(/^@/, ""));
+      return Object.assign(profile, await api("/widget/api/known/account?did=" + encodeURIComponent(profile.did)).catch((e) => { if (!outsider) throw e; return {}; }));
+    }, () => api("/widget/api/browse/profile?actor=" + encodeURIComponent(actor)));
+  }
+  function loadSearch(q) {
+    const viaBridge = (accountsToo) => api("/widget/api/browse/search?q=" + encodeURIComponent(q) + (accountsToo ? "" : "&accounts_too=false"));
+    return fromBluesky(async () => {
+      const none = { posts: [], posts_need_profile: true };
+      const [accounts, found] = await Promise.all([direct.accounts(q), known().has_profile ? viaBridge(false) : none]);
+      return Object.assign({}, found, { accounts: accounts });
+    }, () => viaBridge(true));
+  }
+  function loadFeedCatalog(feed) {
+    const viaBridge = () => api("/widget/api/browse/feeds");
+    // Following isn't asked about, so neither is what it could be switched to.
+    if (feed === "following" && permission.choice(SOURCES) === null) return viaBridge();
+    return fromBluesky(async () => ({
+      builtin: [
+        { id: "following", label: "Following", available: known().has_profile !== false },
+        { id: "discover", label: "Discover", available: true },
+      ],
+      suggested: await direct.suggestedFeeds(),
+    }), viaBridge);
+  }
+  function loadFeedInfo(reference) {
+    return fromBluesky(() => direct.feedInfo(reference), () => api("/widget/api/browse/feed_info?feed=" + encodeURIComponent(reference)));
+  }
+
+  async function doAction(path, body, busyBtn) {
+    if (busyBtn) busyBtn.disabled = true;
+    try {
+      await api(path, { method: "POST", body: body || {} });
+      toast("Done.", true);
+      await loadContext();
+    } catch (e) {
+      toast(e.message, false);
+    } finally {
+      if (busyBtn) busyBtn.disabled = false;
+    }
+  }
+
+  function matrixToUrl(roomId, eventId) {
+    let url = "https://matrix.to/#/" + encodeURIComponent(roomId);
+    if (eventId) url += "/" + encodeURIComponent(eventId);
+    return url;
+  }
+
+  let ctx = null;
+  // Until ctx arrives, the parts of the last visit's that the page is drawn with.
+  const HINTS_STORAGE_KEY = "bluesky-bridge-hints";
+  const hints = recall(HINTS_STORAGE_KEY);
+  function known() { return ctx || hints; }
+
+  const NO_BRIDGE = "That needs a Bluesky bridge, and there's none for your homeserver here.";
+  // What the bridge would say of someone it doesn't serve, said by the page
+  // itself where there is no bridge.
+  function localContext() {
+    const user = userFromAddress(params);
+    const localpart = user.slice(1, user.indexOf(":")), server = user.slice(user.indexOf(":") + 1);
+    const label = localpart.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    return {
+      matrix_user_id: user, is_admin: false, has_profile: false, has_profile_room: false, can_import: false,
+      profile: { access: "none", handle: user ? "@" + label + "." + server : "", problem: null, custom: false, display_name: localpart },
+      own_handle: null, identities: [], max_identities: 0, handle_example: "", domain: "", backfill_default_count: 0, command_prefix: "]",
+      no_bridge: bridge.why || "none",
+    };
+  }
+  function rememberHints() {
+    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, can_import: ctx.can_import });
+  }
+  const NAV_ITEMS = [
+    { id: "home", label: "Home", icon: "public" },
+    { id: "profile", label: "Profile", icon: "user-profile-solid" },
+    { id: "settings", label: "Settings", icon: "settings" },
+    { id: "admin", label: "Admin", icon: "admin" },
+  ];
+  let currentTab = "home";
+  // A profile or thread drilled into from any tab; "Back" returns to the tab.
+  let profileView = null;
+  let threadView = null;
+  // The "New identity" page, drawn over the tab like those two.
+  let createIdentityView = false;
+  let adminSubTab = "access";
+  let settingsSubTab = "general";
+  let mobileMenuOpen = false;
+
+  // -- identity (sidebar card) ----------------------------------------------------
+
+  let identityState = { profile: null };
+
+  // Asks Bluesky, so nothing waits for it: until it answers, the sidebar
+  // shows the handle.
+  async function loadIdentityState() {
+    if (!ctx.has_profile) { identityState = { profile: null }; return; }
+    try { identityState.profile = await api("/widget/api/profile"); } catch (e) { return; }
+    renderSidebar();
+  }
+
+  function clearOverlays() {
+    profileView = null; threadView = null; createIdentityView = false;
+  }
+
+  function identities() { return (ctx && ctx.identities) || []; }
+
+  // Admins may have any number, as the command allows.
+  function canCreateMore() {
+    return ctx.has_profile && (ctx.is_admin || identities().length < ctx.max_identities);
+  }
+
+  function renderIdentityCard(bar) {
+    if (!ctx) return;
+    if (!ctx.has_profile) {
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", openProfileTab));
+      return;
+    }
+    const p = identityState.profile || {};
+    const name = p.display_name || p.handle || ctx.own_handle || "";
+    const others = identities().filter((i) => !i.active);
+    // Nothing to choose with one identity and no room for another.
+    const hasDropdownContent = others.length > 0 || canCreateMore();
+    bar.appendChild(identityCard(avatarEl(p.avatar_url, name), name || "…", "@" + (p.handle || ctx.own_handle || ""),
+      hasDropdownContent ? () => openIdentitySwitchModal(others) : null));
+  }
+
+  function switchIdentity(i, btn) {
+    if (btn) btn.disabled = true;
+    return api("/widget/api/identities/switch", { method: "POST", body: { identity: String(i.number) } })
+      .then(() => loadContext()).catch((e) => toast(e.message, false))
+      .finally(() => { if (btn) btn.disabled = false; });
+  }
+
+  function openIdentitySwitchModal(others) {
+    const body = modalBody("Switch identity");
+    const list = el("div", { class: "menu-list" });
+    others.forEach((i) => {
+      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); switchIdentity(i); } },
+        [icon("user-profile"), el("span", { class: "label", text: "@" + i.handle })]));
+    });
+    if (canCreateMore()) {
+      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); openCreateIdentity(); } },
+        [icon("plus"), el("span", { class: "label", text: "New identity" })]));
+    }
+    body.appendChild(list);
+    openModal(body);
+  }
+
+  function openCreateIdentity() {
+    clearOverlays();
+    createIdentityView = true;
+    mobileMenuOpen = false;
+    render();
+  }
+
+  function renderCreateIdentityPage(app) {
+    const page = bleedPage(() => { createIdentityView = false; render(); });
+    const error = errorBox();
+    const input = el("input", { type: "text", onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); submitBtn.click(); } } });
+    const submitBtn = primaryButton("Create", () => {
+      error.hide();
+      if (!input.value.trim()) { error.show("Choose a handle first."); return; }
+      submitBtn.disabled = true;
+      api("/widget/api/create_profile", { method: "POST", body: { custom_id: input.value.trim() } })
+        .then((data) => {
+          if (!data.created) { error.show((data.messages || []).join(" ") || "It wasn't created."); return; }
+          toast("Identity created.", true);
+          createIdentityView = false;
+          return loadContext();
+        })
+        .catch((e) => error.show(e.message))
+        .finally(() => { submitBtn.disabled = false; });
+    });
+    const limit = ctx.is_admin ? "" : " You can have " + ctx.max_identities + " in all.";
+    page.appendChild(el("div", { class: "pad" }, [
+      el("h2", { text: "New identity" }),
+      el("div", { class: "sub", text: "Pick a handle: letters, numbers and hyphens. It becomes your Bluesky handle, like " +
+        (ctx.handle_example || "name." + ctx.domain) + ", and gets its own Profile Room." + limit }),
+      el("div", { class: "row" }, [field("handle", input), submitBtn]),
+      error,
+    ]));
+    app.appendChild(page);
+    setTimeout(() => input.focus(), 0);
+  }
+
+  function renderSidebar() {
+    document.getElementById("shell").classList.toggle("mobile-menu-open", mobileMenuOpen);
+    const bar = document.getElementById("sidebar-nav");
+    bar.innerHTML = "";
+    bar.appendChild(navItem("close", "Close", false, () => { mobileMenuOpen = false; render(); }, "menu-close"));
+    const anyOverlayShowing = !!(profileView || threadView || createIdentityView);
+    NAV_ITEMS.forEach((t) => {
+      if (t.id === "admin" && !known().is_admin) return;
+      bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab, () => {
+        currentTab = t.id;
+        clearOverlays();
+        mobileMenuOpen = false;
+        render();
+      }));
+    });
+    renderIdentityCard(bar);
+  }
+
+  function placeholder(app, text) {
+    app.appendChild(el("div", { class: "placeholder", text: text }));
+  }
+
+  function render() {
+    renderSidebar();
+    const app = document.getElementById("app");
+    app.innerHTML = "";
+    if (connectError) { renderConnectError(app); return; }
+
+    const goingToHome = !profileView && !threadView && !createIdentityView && currentTab === "home";
+    if (!goingToHome && window.__homeScrollHandler) {
+      window.removeEventListener("scroll", window.__homeScrollHandler);
+      window.__homeScrollHandler = null;
+    }
+
+    if (goingToHome) { renderHomeTimeline(app); return; }
+    if (!ctx) { app.appendChild(connectingNode()); return; }
+    if (profileView) { renderProfilePage(app, profileView); return; }
+    if (threadView) { renderThreadPage(app, threadView); return; }
+    if (createIdentityView) { renderCreateIdentityPage(app); return; }
+    if (currentTab === "profile") renderOwnProfileTab(app);
+    else if (currentTab === "settings") renderSettingsTab(app);
+    else if (currentTab === "admin" && ctx.is_admin) renderAdminTab(app);
+    else renderHomeTimeline(app);
+  }
+
+  // -- Home: Bluesky feeds --------------------------------------------------------
+
+  function importPost(post, btn, onDone) {
+    if (btn) btn.disabled = true;
+    api("/widget/api/import", { method: "POST", body: { url: post.uri } })
+      .then((data) => {
+        toast("Imported.", true);
+        post.already_imported = true;
+        post.matrix_room_id = data.room_id;
+        post.matrix_event_id = data.event_id;
+        if (onDone) onDone();
+      })
+      .catch((e) => { toast(e.message, false); })
+      .finally(() => { if (btn) btn.disabled = false; });
+  }
+
+  // A card that re-renders itself in place after an import, wherever it sits.
+  function renderLiveCard(post, opts) {
+    const holder = { node: null };
+    function onChange() {
+      const fresh = renderLiveCard(post, opts);
+      holder.node.replaceWith(fresh);
+      holder.node = fresh;
+    }
+    holder.node = renderPostCard(post, onChange, opts);
+    return holder.node;
+  }
+
+  // Cards drawn before the context came, which says who may import.
+  let drawnEarly = [];
+  function contextKnown() {
+    const early = drawnEarly;
+    drawnEarly = [];
+    if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
+  }
+  function renderPostCard(post, onChange, opts) {
+    if (!ctx) drawnEarly.push(onChange);
+    if (post.lookup) {
+      const lookup = post.lookup;
+      post.lookup = null;
+      lookup.then((found) => { if (found) onChange(); });
+    }
+    const relations = [];
+    if (post.in_reply_to) {
+      const hint = post.reply_hint_display_name || post.reply_hint_handle;
+      relations.push(relationLine("↩", "reply to", hint || "", "", hint ? "'s post" : " a post", () => openThreadView(post.in_reply_to)));
+    }
+    const embeds = [];
+    const x = post.external, q = post.quote, b = post.reposted_by;
+    if (x) embeds.push(linkCard({ url: x.uri, title: x.title, description: x.description, thumb: x.thumb }));
+    if (q) {
+      embeds.push(quoteCard({
+        avatar: q.author.avatar_url, name: q.author.display_name, handle: "@" + q.author.handle,
+        time: q.created_at, html: q.content_html, onclick: () => openThreadView(q.uri),
+      }));
+    }
+    const counts = post.counts || { replies: 0, reposts: 0, likes: 0 };
+    return postCard({
+      avatar: post.author.avatar_url, name: post.author.display_name, handle: "@" + post.author.handle,
+      onAuthor: () => openAccountProfile(post.author.did || post.author.handle),
+      repostedBy: b ? { avatar: b.avatar_url, name: b.display_name || b.handle, handle: "@" + b.handle, onclick: () => openAccountProfile(b.did || b.handle) } : null,
+      time: post.created_at, url: post.url, openTitle: "Open on Bluesky",
+      relations: relations, html: post.content_html, focused: !!(opts && opts.focused), embeds: embeds,
+      onOpen: () => openThreadView(post.uri),
+      media: (post.media || []).map((m) => ({
+        type: m.type, url: m.url, full: m.full_url, description: m.description, poster: m.poster, aspect: m.aspect,
+        start: m.type === "video" ? (video, fail) => playStream(video, m.url, fail) : null,
+      })),
+      counts: [
+        { icon: "reply", count: counts.replies, title: "Replies" },
+        { icon: "restart", count: counts.reposts, title: "Reposts and quotes" },
+        { icon: "thumb-up", count: counts.likes, title: "Likes" },
+      ],
+      actions: [post.already_imported
+        ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
+        : known().can_import
+          ? postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))
+          : postActionLink("Open on Bluesky", post.url)],
+    });
+  }
+
+  // Bluesky's videos are HLS streams: hls.js plays them, loaded with the
+  // first one played. Without it (iOS), the browser plays HLS itself.
+  let hlsLoad = null;
+  function loadHls() {
+    if (!hlsLoad) {
+      hlsLoad = new Promise((resolve, reject) => {
+        const script = el("script", { src: (BUNDLED ? "" : "/widget/") + "hls.js?v=/*HLS_VERSION*/" });
+        script.onload = () => window.Hls ? resolve(window.Hls) : reject(new Error("hls.js didn't load"));
+        script.onerror = () => { script.remove(); reject(new Error("hls.js didn't load")); };
+        document.head.appendChild(script);
+      });
+      hlsLoad.catch(() => { hlsLoad = null; });
+    }
+    return hlsLoad;
+  }
+  async function playStream(video, url, fail) {
+    const play = () => { const p = video.play(); if (p) p.catch(() => {}); };
+    const native = () => {
+      if (!video.canPlayType("application/vnd.apple.mpegurl")) { fail(); return; }
+      video.addEventListener("error", fail, { once: true });
+      video.src = url;
+      play();
+    };
+    let Hls;
+    try { Hls = await loadHls(); } catch (e) { native(); return; }
+    if (!video.isConnected) return;
+    if (!Hls.isSupported()) { native(); return; }
+    // A higher first guess at the connection's speed than hls.js's own: most
+    // videos are too short to start blurry and improve.
+    const hls = new Hls({ maxBufferLength: 30, capLevelToPlayerSize: true, abrEwmaDefaultEstimate: 5000000 });
+    // A video taken off the page (another section opened) stops loading.
+    const gone = new MutationObserver(() => { if (!video.isConnected) stop(); });
+    function stop() { gone.disconnect(); hls.destroy(); }
+    gone.observe(document.body, { childList: true, subtree: true });
+    let recovered = false;
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal) return;
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls.recoverMediaError(); return; }
+      stop();
+      fail();
+    });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    play();
+  }
+
+  let homeState = null;
+  let refreshHome = null; // redraws the Home feed on screen
+  let refreshHomeMenu = null; // and its menu, once ctx is there
+  let feedCatalog = null;
+
+  // -- feed picker: the built-in feeds, suggested feeds, and the user's own
+  // added feeds, kept in localStorage (this browser only). ------------------------
+
+  const BROWSE_FEEDS_STORAGE_KEY = "bluesky-bridge-browse-feeds";
+  const BROWSE_CHOICE_STORAGE_KEY = "bluesky-bridge-browse-feed";
+
+  function loadUserFeeds() {
+    try {
+      const raw = localStorage.getItem(BROWSE_FEEDS_STORAGE_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((f) => f && typeof f.uri === "string" && f.uri.indexOf("at://") === 0) : [];
+    } catch (e) { return []; }
+  }
+  function saveUserFeeds(list) {
+    try { localStorage.setItem(BROWSE_FEEDS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function addUserFeed(feed) {
+    const list = loadUserFeeds().filter((f) => f.uri !== feed.uri);
+    list.push({ uri: feed.uri, display_name: feed.display_name, avatar_url: feed.avatar_url || null });
+    saveUserFeeds(list);
+  }
+  function removeUserFeed(uri) {
+    saveUserFeeds(loadUserFeeds().filter((f) => f.uri !== uri));
+  }
+  function loadFeedChoice() {
+    try { return localStorage.getItem(BROWSE_CHOICE_STORAGE_KEY) || "discover"; } catch (e) { return "discover"; }
+  }
+  function saveFeedChoice(feed) {
+    try { localStorage.setItem(BROWSE_CHOICE_STORAGE_KEY, feed); } catch (e) {}
+  }
+
+  // The built-in feeds, the user's own, suggested ones, then "Add feed".
+  function feedOptions(selected, onAdded) {
+    const seen = new Set();
+    const options = ((feedCatalog && feedCatalog.builtin) || [
+      { id: "following", label: "Following", available: known().has_profile !== false },
+      { id: "discover", label: "Discover", available: true },
+    ]).map((f) => {
+      seen.add(f.id);
+      return { value: f.id, label: f.label, note: f.available ? "" : "needs a Bluesky identity" };
+    });
+    const own = loadUserFeeds().filter((f) => !seen.has(f.uri)).map((f) => { seen.add(f.uri); return { value: f.uri, label: f.display_name || f.uri }; });
+    const suggested = ((feedCatalog && feedCatalog.suggested) || []).filter((f) => !seen.has(f.uri)).map((f) => {
+      seen.add(f.uri);
+      return { value: f.uri, label: f.display_name, note: f.creator_handle ? "by @" + f.creator_handle : "" };
+    });
+    if (selected && !seen.has(selected)) options.push({ value: selected, label: selected });
+    if (own.length) own[0].heading = "Your feeds";
+    if (suggested.length) suggested[0].heading = "Suggested feeds";
+    return options.concat(own, suggested, [{ value: "__add__", label: "Add feed…", separated: true, action: () => openAddFeedModal(onAdded) }]);
+  }
+
+  function openAddFeedModal(onAdded, initial) {
+    const body = modalBody("Add a feed");
+    const input = el("input", { type: "text", placeholder: "https://bsky.app/profile/…/feed/…", value: initial || "" });
+    const error = errorBox();
+    const preview = el("div", { class: "section" });
+    body.appendChild(el("div", { class: "sub", text: "Paste a feed's link from bsky.app (or its at:// address)." }));
+    function lookUp(btn) {
+      const value = input.value.trim();
+      if (!value) return;
+      error.hide();
+      preview.innerHTML = "";
+      if (btn) btn.disabled = true;
+      loadFeedInfo(value)
+        .then((feed) => {
+          preview.appendChild(el("div", { class: "list-item" }, [
+            avatarEl(feed.avatar_url, feed.display_name),
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: feed.display_name }),
+              el("div", { class: "handle", text: feed.creator_handle ? "by @" + feed.creator_handle : feed.uri }),
+              feed.description ? el("div", { class: "handle", text: feed.description }) : null,
+            ]),
+            primaryButton("Add", () => {
+              addUserFeed(feed);
+              closeModal();
+              toast("Added " + feed.display_name + ".", true);
+              onAdded(feed.uri);
+            }),
+          ]));
+        })
+        .catch((e) => error.show(e.message))
+        .finally(() => { if (btn) btn.disabled = false; });
+    }
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") lookUp(null); });
+    body.appendChild(el("div", { class: "row" }, [field("Feed", input), plainButton("Look up", (e) => lookUp(e.currentTarget))]));
+    body.appendChild(error);
+    body.appendChild(preview);
+    openModal(body);
+    setTimeout(() => input.focus(), 0);
+    if (initial) lookUp(null);
+  }
+
+  function renderAccountResults(container, accounts) {
+    accounts.forEach((a) => {
+      container.appendChild(el("div", {
+        class: "list-item clickable", onclick: () => openAccountProfile(a.did || a.handle),
+      }, [
+        avatarEl(a.avatar_url, a.display_name),
+        el("div", { class: "meta" }, [
+          el("div", { class: "name", text: a.display_name }),
+          el("div", { class: "handle", text: "@" + a.handle }),
+        ]),
+      ]));
+    });
+  }
+
+  function renderHomeTimeline(app) {
+    const newState = (feed) => ({ feed: feed, cursor: "", posts: [], loading: false, done: false, failed: null, needsProfile: false, scrollY: 0 });
+    if (!homeState) homeState = newState(loadFeedChoice());
+    const state = homeState;
+
+    const search = searchField("Search accounts and posts, or paste a bsky.app link", () => runSearch());
+    const searchInput = search.input;
+    const searchResults = el("div");
+    function switchToFeed(f) {
+      homeState = newState(f); // a page of the old feed still loading goes nowhere
+      saveFeedChoice(f);
+      render();
+    }
+    const feedSelect = dropdown(feedOptions(state.feed, switchToFeed), state.feed, switchToFeed, "Feed");
+    refreshHomeMenu = () => feedSelect.setOptions(feedOptions(state.feed, switchToFeed));
+    function loadCatalog() {
+      if (!feedCatalog) loadFeedCatalog(state.feed).then((data) => { feedCatalog = data; feedSelect.setOptions(feedOptions(state.feed, switchToFeed)); }).catch(() => {});
+    }
+    loadCatalog();
+
+    async function runSearch() {
+      const q = searchInput.value.trim();
+      if (!q) return;
+      searchResults.innerHTML = "";
+      if (/^(https?:\/\/|at:\/\/)/i.test(q)) {
+        searchInput.value = "";
+        if (/\/feed\/|app\.bsky\.feed\.generator/.test(q)) { openAddFeedModal(switchToFeed, q); return; }
+        if (/\/post\/|app\.bsky\.feed\.post/.test(q)) { openThreadView(q); return; }
+        const m = q.match(/\/profile\/([^/?#]+)/);
+        if (m) { openAccountProfile(decodeURIComponent(m[1])); return; }
+        toast("That isn't a Bluesky post, profile or feed link.", false);
+        return;
+      }
+      searchResults.appendChild(el("div", { class: "muted", text: "Searching…" }));
+      try {
+        const data = await loadSearch(q);
+        searchResults.innerHTML = "";
+        if (data.accounts.length) {
+          searchResults.appendChild(el("h2", { text: "Accounts" }));
+          renderAccountResults(searchResults, data.accounts);
+        }
+        if (data.posts.length) {
+          searchResults.appendChild(el("h2", { text: "Posts" }));
+          const box = el("div", { class: "feed section" });
+          data.posts.forEach((p) => box.appendChild(renderLiveCard(p)));
+          searchResults.appendChild(box);
+        } else if (data.posts_need_profile) {
+          searchResults.appendChild(el("div", { class: "muted", text: "Searching posts needs a Bluesky identity here." }));
+        }
+        if (!data.accounts.length && !data.posts.length) {
+          searchResults.appendChild(el("div", { class: "muted", text: "Nothing found." }));
+        }
+        searchResults.appendChild(el("div", { class: "row" }, [
+          plainButton("Clear results", () => { searchResults.innerHTML = ""; searchInput.value = ""; }),
+        ]));
+      } catch (err) {
+        searchResults.innerHTML = "";
+        if (err.undecided) searchResults.appendChild(loadFailed(err, runSearch)); else toast(err.message, false);
+      }
+    }
+    const browseRow = [feedSelect];
+    if (loadUserFeeds().some((f) => f.uri === state.feed)) {
+      browseRow.push(dangerButton("Remove", withConfirm("Remove this feed from your list?", () => {
+        removeUserFeed(state.feed);
+        switchToFeed("discover");
+      })));
+    }
+    app.appendChild(el("div", { class: "row" }, [search, primaryButton("Go", runSearch)]));
+    app.appendChild(searchResults);
+    app.appendChild(el("div", { class: "row" }, browseRow));
+
+    const feed = el("div", { class: "feed" });
+    app.appendChild(feed);
+    const sentinel = el("div");
+    app.appendChild(sentinel);
+
+    const cards = new Map();
+    function feedNodes() {
+      const nodes = [];
+      if (state.needsProfile) {
+        nodes.push(el("div", { class: "placeholder" }, [
+          el("div", { class: "sub", text: "The Following feed needs a Bluesky identity here." }),
+          primaryButton("Get one", openProfileTab),
+        ]));
+        return nodes;
+      }
+      if (!state.posts.length && !state.loading && !state.failed) {
+        nodes.push(el("div", { class: "placeholder", text: "Nothing to show yet." }));
+        return nodes;
+      }
+      state.posts.forEach((p) => {
+        if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
+        nodes.push(cards.get(p));
+      });
+      if (state.loading && !sessionId && !bridge.absent && (state.feed === "following" || permission.choice(SOURCES) !== true)) nodes.push(connectingNode());
+      else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
+      else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
+      return nodes;
+    }
+    function renderFeedList() { syncChildren(feed, feedNodes()); }
+    refreshHome = renderFeedList;
+    function retryLoad() { state.failed = null; loadMore(); loadCatalog(); }
+    // Answered meanwhile, in Settings.
+    if (state.failed && state.failed.undecided && state.failed.answered()) state.failed = null;
+
+    async function loadMore() {
+      if (state.loading || state.done || state.failed) return;
+      state.loading = true;
+      renderFeedList();
+      try {
+        const data = await loadPage(() => loadTimeline(state.feed, state.cursor));
+        state.needsProfile = !!data.needs_profile;
+        state.cursor = data.cursor || "";
+        state.done = !data.cursor;
+        const seenUris = new Set(state.posts.map((p) => p.uri));
+        state.posts = state.posts.concat(data.posts.filter((p) => {
+          if (seenUris.has(p.uri)) return false;
+          seenUris.add(p.uri);
+          return true;
+        }));
+      } catch (e) {
+        state.failed = e;
+      } finally {
+        state.loading = false;
+        if (state === homeState) refreshHome();
+      }
+    }
+
+    renderFeedList();
+
+    function restoreScroll() {
+      if (!state.scrollY) return;
+      requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, state.scrollY)));
+    }
+    if (!state.posts.length) {
+      loadMore().then(restoreScroll);
+    } else {
+      restoreScroll();
+    }
+
+    if (window.__homeScrollHandler) window.removeEventListener("scroll", window.__homeScrollHandler);
+    window.__homeScrollHandler = () => { state.scrollY = window.scrollY; };
+    window.addEventListener("scroll", window.__homeScrollHandler);
+
+    if (window.__timelineObserver) window.__timelineObserver.disconnect();
+    window.__timelineObserver = new IntersectionObserver((entries) => { if (entries[0].isIntersecting) loadMore(); });
+    window.__timelineObserver.observe(sentinel);
+  }
+
+  // -- full-page profile (your own, or any account) ----------------------------------
+
+  function renderProfilePostFeed(page, actor) {
+    const feed = el("div", { class: "feed" });
+    const sentinel = el("div");
+    page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
+    let cursor = "", loading = false, done = false, failure = null;
+    function loadMorePosts(retry) {
+      if (loading || done || (failure && !retry)) return;
+      loading = true;
+      if (failure) { failure.remove(); failure = null; }
+      loadPage(() => loadProfilePosts(actor, cursor))
+        .then((data) => {
+          if (!data.posts.length && !cursor) feed.appendChild(el("div", { class: "muted", text: "No posts yet." }));
+          data.posts.forEach((post) => feed.appendChild(renderLiveCard(post)));
+          cursor = data.cursor || "";
+          done = !cursor;
+        })
+        .catch((e) => {
+          failure = loadFailed(e, () => loadMorePosts(true));
+          feed.appendChild(failure);
+        })
+        .finally(() => { loading = false; });
+    }
+    loadMorePosts();
+    const observer = new IntersectionObserver((entries) => { if (entries[0].isIntersecting) loadMorePosts(); });
+    observer.observe(sentinel);
+  }
+
+  function openImportFollowsModal() {
+    const handleInput = el("input", { type: "text", placeholder: "your-old-account.bsky.social" });
+    const fileInput = el("input", { type: "file", accept: ".csv,.txt,text/plain,text/csv" });
+    const body = modalBody("Import follows");
+    [
+      el("div", { class: "sub", text: "Follow everyone another Bluesky account follows, your old account say." }),
+      el("div", { class: "row" }, [
+        field("Their handle", handleInput),
+        primaryButton("Import their follows", (e) => {
+          const handle = handleInput.value.trim();
+          if (!handle) { toast("Enter a handle first.", false); return; }
+          e.target.disabled = true;
+          api("/widget/api/import_follows_from", { method: "POST", body: { handle: handle } })
+            .then(() => { toast("Importing. A summary will be posted in your Notifications Room when it's done.", true); closeModal(); })
+            .catch((err) => toast(err.message, false))
+            .finally(() => { e.target.disabled = false; });
+        }),
+      ]),
+      el("div", { class: "sub", text: "Or a file listing handles, DIDs or bsky.app profile links, one per line." }),
+      el("div", { class: "row" }, [fileInput]),
+      modalActions([
+        primaryButton("Import file", async (e) => {
+          const file = fileInput.files[0];
+          if (!file) { toast("Choose a file first.", false); return; }
+          e.target.disabled = true;
+          try {
+            const result = await api("/widget/api/import_follows", {
+              method: "POST", headers: { "Content-Type": "text/plain" }, raw: file,
+            });
+            toast("Importing " + result.count + " follows. A summary will be posted in your Notifications Room when it's done.", true);
+            closeModal();
+          } catch (err) {
+            toast(err.message, false);
+          } finally {
+            e.target.disabled = false;
+          }
+        }),
+      ]),
+    ].forEach((node) => body.appendChild(node));
+    openModal(body);
+  }
+
+  function openAccountProfile(actor) {
+    if (!actor) return;
+    clearOverlays();
+    profileView = { actor: actor };
+    mobileMenuOpen = false;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  function openThreadView(uri) {
+    if (!uri) return;
+    clearOverlays();
+    threadView = { uri: uri };
+    mobileMenuOpen = false;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  function uploadImage(path, file) {
+    return api(path, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, raw: file });
+  }
+
+  // -- without a profile -----------------------------------------------------------
+
+  const REPOSITORY = "https://github.com/Haven-Organization/matrix-appservice-atproto";
+  function openProfileTab() { currentTab = "profile"; clearOverlays(); mobileMenuOpen = false; render(); }
+  let myAvatar = null;
+  function loadMyAvatar() {
+    if (!myAvatar) {
+      myAvatar = bridge.absent ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
+        .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
+    }
+    return myAvatar;
+  }
+  function renderNoProfile(app, options) {
+    const p = ctx.profile;
+    app.appendChild(profileAd(Object.assign({
+      network: "Bluesky", name: p.display_name, handle: p.handle, avatar: loadMyAvatar(), access: p.access, problem: p.problem, custom: p.custom,
+      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), pitch: "With a Bluesky bridge, you can post to Matrix and Bluesky all with one account.", repository: REPOSITORY,
+    }, options)));
+  }
+
+  function renderOwnProfileTab(app) {
+    if (!ctx.can_import) {
+      renderNoProfile(app, { onDefault: withConfirm(
+        ctx.has_profile ? "Create your Profile Room?" : "Create your Bluesky identity? It is registered publicly and permanently.",
+        (btn) => doAction("/widget/api/create_profile", {}, btn)) });
+      return;
+    }
+    const page = bleedPage(null);
+    page.appendChild(loadingNote());
+    app.appendChild(page);
+
+    function refresh() {
+      return api("/widget/api/profile").then((s) => { identityState.profile = s; renderSidebar(); renderOwn(s); });
+    }
+    function afterUpload(promise, what) {
+      promise.then(() => { toast(what + " updated.", true); return refresh(); }).catch((err) => toast(err.message, false));
+    }
+    function renderOwn(s) {
+      page.innerHTML = "";
+      const extra = [];
+      if (!s.indexed) {
+        extra.push(el("div", { class: "sub", text: "Bluesky doesn't show this account yet. It appears once your first post or profile change reaches the network." }));
+      }
+      if (!s.room_id) extra.push(el("div", { class: "sub", text: "Link a Profile Room (Settings) to edit your profile." }));
+      extra.push(el("div", { class: "row" }, [
+        s.room_id ? small(primaryButton("Edit profile", () => openEditProfile(s, refresh))) : null,
+        s.room_id ? small(linkButton("Open your Profile Room", matrixToUrl(s.room_id, null))) : null,
+      ]));
+      extra.push(el("a", { href: s.url, target: "_blank", rel: "noopener", text: "View on Bluesky" }));
+      page.appendChild(profileHeader({
+        banner: s.banner_url,
+        onBanner: s.room_id ? (file) => afterUpload(uploadImage("/widget/api/upload_banner?room_id=" + encodeURIComponent(s.room_id), file), "Banner") : null,
+        avatar: s.avatar_url,
+        onAvatar: s.room_id ? (file) => afterUpload(uploadImage("/widget/api/upload_avatar", file), "Avatar") : null,
+        name: s.display_name || s.handle, handle: "@" + s.handle, bio: s.bio_html, extra: extra,
+        top: [el("div", { class: "profile-stats" }, [
+          el("div", { class: "profile-stat", text: "Followers: " + s.followers_count }),
+          el("div", { class: "profile-stat clickable", text: "Following: " + s.follows_count, title: "Following", onclick: openFollowingList }),
+          el("div", { class: "profile-stat", text: "Posts: " + s.posts_count }),
+        ])],
+      }));
+      const more = el("div", { class: "profile-body" });
+      renderIdentitiesCard(more);
+      page.appendChild(more);
+      if (s.indexed) renderProfilePostFeed(page, s.did);
+    }
+    refresh().catch(() => {
+      page.innerHTML = "";
+      page.appendChild(loadingNote("Couldn't load your profile."));
+    });
+  }
+
+  // Every identity of the user's, the active one marked, as "]id list".
+  function renderIdentitiesCard(page) {
+    const list = el("div", { class: "list" });
+    identities().forEach((i) => {
+      const who = "@" + i.handle;
+      list.appendChild(el("div", { class: "list-item" }, [
+        el("div", { class: "meta" }, [
+          el("div", { class: "name wrap" }, [el("span", { text: who }), i.active ? badge("active", true) : null]),
+          el("div", { class: "note", text: "Identity " + i.number + (i.has_profile_room ? "" : " · no Profile Room") }),
+        ]),
+        i.active ? null : small(plainButton("Switch", (e) => switchIdentity(i, e.currentTarget))),
+        i.profile_room ? small(linkButton("Open room", matrixToUrl(i.profile_room, null))) : null,
+        i.profile_room ? moreMenu([
+          { label: "Unlink profile", danger: true, confirm: unlinkProfile(who), run: (btn) => roomAction("/widget/api/unlink_profile", i.profile_room, null, btn, loadContext) },
+          { label: "Delete profile", danger: true, confirm: deleteProfile(who), run: (btn) => roomAction("/widget/api/delete_profile", i.profile_room, null, btn, loadContext) },
+        ], who + " actions") : null,
+      ]));
+    });
+    const children = [el("div", { class: "sub", text: "Your active identity is the one that posts, follows and replies for you outside your Profile Rooms. In a Profile Room, that room's identity does." }), list];
+    if (canCreateMore()) children.push(el("div", { class: "row" }, [plainButton("New identity", openCreateIdentity)]));
+    page.appendChild(section("Your identities", children));
+  }
+
+  function openEditProfile(s, onSaved) {
+    const nameInput = el("input", { type: "text", value: s.room_name || "", maxlength: "64" });
+    const bioInput = el("textarea", { rows: "3", maxlength: "256" });
+    bioInput.value = s.room_topic || "";
+    const body = modalBody("Edit profile");
+    [
+      el("div", { class: "sub", text: "Your display name and bio are your Profile Room's name and topic." }),
+      el("div", { class: "row" }, [field("Display name", nameInput)]),
+      el("div", { class: "row" }, [field("Bio", bioInput)]),
+      modalActions([
+        plainButton("Cancel", closeModal),
+        primaryButton("Save", (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          api("/widget/api/profile", { method: "POST", body: { display_name: nameInput.value, bio: bioInput.value } })
+            .then(() => { toast("Profile updated.", true); closeModal(); return onSaved(); })
+            .catch((err) => toast(err.message, false))
+            .finally(() => { btn.disabled = false; });
+        }),
+      ]),
+    ].forEach((node) => body.appendChild(node));
+    openModal(body);
+  }
+
+  function renderProfilePage(app, view) {
+    const page = bleedPage(() => { profileView = null; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
+    app.appendChild(page);
+
+    function profileAction(path, p, btn) {
+      if (btn) btn.disabled = true;
+      return api(path, { method: "POST", body: { handle: p.handle || p.did } })
+        .then(() => { toast("Done.", true); return refresh(); })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { if (btn) btn.disabled = false; });
+    }
+    function renderAccount(p) {
+      content.innerHTML = "";
+      const top = [];
+      const other = ctx.has_profile && !p.is_self && !p.is_local;
+      if (p.is_self || p.is_local) top.push(badge(p.is_self ? "You" : "On this server", true));
+      if (p.room_id) top.push(small(linkButton("View on Matrix", matrixToUrl(p.room_id, null))));
+      if (other) {
+        top.push(small(plainButton("Chat", (e) => profileAction("/widget/api/chat", p, e.currentTarget))));
+        top.push(small(p.is_following
+          ? dangerButton("Unfollow", (e) => profileAction("/widget/api/unfollow", p, e.currentTarget))
+          : primaryButton("Follow", (e) => profileAction("/widget/api/follow", p, e.currentTarget))));
+        if (p.room_id && ctx.is_admin) top.push(moreMenu([{ label: "Replace room", confirm: REPLACE_ROOM, run: (btn) => roomAction("/widget/api/replace_room", p.room_id, null, btn) }], "More"));
+      }
+      const extra = [el("div", { class: "sub", text: p.followers_count + " followers · " + p.follows_count + " following · " + p.posts_count + " posts" })];
+      if (other) {
+        extra.push(el("div", { class: "row" }, [
+          small(p.is_blocked
+            ? plainButton("Unblock", (e) => profileAction("/widget/api/unblock", p, e.currentTarget))
+            : dangerButton("Block", withConfirm(
+                "Block @" + p.handle + "? This also unfollows them.",
+                (btn) => profileAction("/widget/api/block", p, btn)
+              ))),
+        ]));
+        if (p.room_id && (p.is_following || ctx.is_admin)) {
+          extra.push(el("div", { class: "row" }, backfillItems(p.room_id).filter(Boolean).map((it) => small(plainButton(it.label.replace("…", ""), (e) => it.run(e.currentTarget))))));
+        }
+      }
+      extra.push(el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on Bluesky" }));
+      content.appendChild(profileHeader({
+        banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, handle: "@" + p.handle, bio: p.bio_html, top: top, extra: extra,
+      }));
+      renderProfilePostFeed(content, p.did);
+    }
+    function refresh() {
+      return loadProfile(view.actor).then((p) => { renderAccount(p); return p; });
+    }
+    refresh().catch((e) => {
+      content.innerHTML = "";
+      content.appendChild(pageFailed(e, "Couldn't load that profile.", render));
+    });
+  }
+
+  // -- thread view (ancestors up to the root, the post, its replies) -------
+
+  function renderThreadPage(app, view) {
+    const page = bleedPage(() => { threadView = null; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
+    app.appendChild(page);
+
+    loadThread(view.uri).then((data) => {
+      content.innerHTML = "";
+      if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
+      content.appendChild(threadLayout(
+        (data.ancestors || []).map((p) => renderLiveCard(p)),
+        renderLiveCard(data.post, { focused: true }),
+        (data.replies || []).map((reply) => ({ post: renderLiveCard(reply), answer: reply.op_reply ? renderLiveCard(reply.op_reply) : null }))));
+    }).catch((e) => {
+      content.innerHTML = "";
+      content.appendChild(pageFailed(e, "Couldn't load that thread.", render));
+    });
+  }
+
+  function openFollowingList() {
+    const body = modalBody("Following");
+    const content = el("div", {}, [el("div", { class: "muted", text: "Loading…" })]);
+    body.appendChild(content);
+    openModal(body);
+    function load() {
+      api("/widget/api/following").then((data) => {
+        content.innerHTML = "";
+        content.appendChild(el("div", { class: "sub", text: "Accounts followed through this bridge." }));
+        content.appendChild(el("div", { class: "row" }, [small(plainButton("Import Follows", () => openImportFollowsModal()))]));
+        if (!data.following.length) { content.appendChild(el("div", { class: "muted", text: "Not following anyone yet." })); return; }
+        content.appendChild(el("div", { class: "list" }, data.following.map((f) =>
+          el("div", { class: "list-item" }, [
+            el("span", { class: "grow name clickable", text: "@" + f.handle, onclick: () => { closeModal(); openAccountProfile(f.did); } }),
+            small(plainButton("Unfollow", (e) => doAction("/widget/api/unfollow", { handle: f.did }, e.currentTarget).then(load))),
+          ])
+        )));
+      }).catch(() => { content.innerHTML = ""; content.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+    }
+    load();
+  }
+
+  // -- Room recovery -------------------------------------------------------
+
+  const _RECOVERY_ROWS = [
+    { kind: "profile", label: "Profile Room" },
+    { kind: "notifications", label: "Notifications Room" },
+    { kind: "space", label: "Space" },
+  ];
+
+  // What else there is to do with one of these rooms.
+  function recoveryMenu(row, info, reload) {
+    const replace = (question) => ({ label: "Replace room", confirm: question, run: (btn) => roomAction("/widget/api/replace_room", info.room_id, null, btn, reload) });
+    if (row.kind === "profile" && info.status === "not_created") {
+      return moreMenu([{ label: "Link a room", run: (btn) => rooms.pick("Link a room", "What you post in it is then published on Bluesky, and its name, topic and avatar become your profile's. You and the bot have to be in it.")
+        .then((room) => room && confirmDialog({ title: "Make " + (room.name || "this room") + " your Profile Room?", button: "Make it my Profile Room", points: [
+          "Everything you post there from then on is published publicly on Bluesky.",
+          "Its name, topic and avatar become your Bluesky profile's.",
+        ] }).then((yes) => { if (yes) roomAction("/widget/api/link_profile", room.room_id, null, btn, () => loadContext().then(reload)); })) }], row.label + " actions");
+    }
+    if (row.kind === "space" && info.room_id) return moreMenu([replaceSpace("/widget/api/replace_space", {}, reload)], row.label + " actions");
+    if (info.status !== "open") return null;
+    if (row.kind === "profile") {
+      return moreMenu([
+        replace(REPLACE_ROOM),
+        { label: "Unlink profile", danger: true, confirm: unlinkProfile(info.identity), run: (btn) => roomAction("/widget/api/unlink_profile", info.room_id, null, btn, () => loadContext().then(reload)) },
+        { label: "Delete profile", danger: true, confirm: deleteProfile(info.identity), run: (btn) => roomAction("/widget/api/delete_profile", info.room_id, null, btn, reload) },
+      ], row.label + " actions");
+    }
+    if (row.kind === "notifications") return moreMenu([replace(REPLACE_NOTIFICATIONS)], row.label + " actions");
+    return null;
+  }
+
+  function renderRoomRecoveryCard(app) {
+    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Room recovery" }),
+      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. Each one's … menu has advanced options for managing it." }),
+      list,
+    ]));
+
+    function load() {
+      api("/widget/api/recovery_rooms").then((data) => {
+        list.innerHTML = "";
+        _RECOVERY_ROWS.forEach((row) => {
+          const info = data[row.kind] || { room_id: null, status: "not_created" };
+          const meta = el("div", { class: "meta" }, [
+            el("div", { class: "name", text: row.label }),
+            info.identity ? el("div", { class: "note", text: "For " + info.identity }) : null,
+            info.room_id ? el("div", { class: "mono muted", text: info.room_id }) : null,
+          ]);
+          let actionBtn;
+          if (info.status === "open") {
+            actionBtn = linkButton("Open", matrixToUrl(info.room_id, null));
+          } else if (info.status === "not_created") {
+            actionBtn = plainButton("Not Created");
+            actionBtn.disabled = true;
+          } else {
+            actionBtn = plainButton("Rejoin", (e) => {
+              e.target.disabled = true;
+              api("/widget/api/rejoin_room", { method: "POST", body: { kind: row.kind } })
+                .then(() => { toast("Invited, check your rooms.", true); load(); })
+                .catch((err) => { toast(err.message, false); e.target.disabled = false; });
+            });
+          }
+          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn), recoveryMenu(row, info, load)]));
+        });
+      }).catch(() => {
+        list.innerHTML = "";
+        list.appendChild(el("div", { class: "muted", text: "Couldn't load." }));
+      });
+    }
+    load();
+  }
+
+  // -- Settings ---------------------------------------------------------------
+
+  function renderSettingsTab(app) {
+    if (!ctx.has_profile) { renderSourcesCard(app); return; } // only what's for anyone browsing
+    app.appendChild(pillTabs([
+      { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
+      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
+    ]));
+    if (settingsSubTab === "notifications") renderNotificationSettings(app);
+    else renderGeneralSettings(app);
+  }
+
+  // Settings > Notifications: which of the bot's notifications you get,
+  // and whether they mention you. One toggle per preference, as "set".
+  function renderNotificationSettings(app) {
+    const card = el("div", { class: "section" }, [
+      el("h2", { text: "Notifications" }),
+      el("div", { class: "sub", text: "What the bot tells you about in your notifications room. The same settings as \"" + (ctx.command_prefix || "]") + "set\"." }),
+      el("div", { class: "muted", text: "Loading…" }),
+    ]);
+    app.appendChild(card);
+    renderToggles(card, "/widget/api/notification_settings", 2, "Couldn't load your notification settings.");
+  }
+
+  // Settings > General: preferences that aren't about notifications.
+  function renderPreferencesCard(app) {
+    const card = el("div", { class: "section" }, [el("h2", { text: "Posting" })]);
+    app.appendChild(card);
+    renderToggles(card, "/widget/api/general_settings", 1, "Couldn't load your settings.");
+  }
+
+  // One toggle per preference, below the card's first ``keep`` nodes.
+  function renderToggles(card, path, keep, failed) {
+    function clear() { while (card.childNodes.length > keep) card.removeChild(card.lastChild); }
+    function load() {
+      api(path).then((data) => {
+        clear();
+        for (const s of data.settings) {
+          card.appendChild(toggleRow(s.label, s.description, s.value, (on, input) => {
+            input.disabled = true;
+            api(path, { method: "POST", body: { key: s.key, value: on } })
+              .then(() => toast("Done.", true))
+              .catch((err) => { toast(err.message, false); input.checked = !on; })
+              .finally(() => { input.disabled = false; });
+          }));
+        }
+      }).catch((e) => {
+        clear();
+        card.appendChild(el("div", { class: "muted", text: e.message || failed }));
+      });
+    }
+    load();
+  }
+
+  function renderSourcesCard(app) {
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Where posts come from" }),
+      toggleRow("Load straight from Bluesky", "Faster, and Bluesky's public API sees your IP address. Off, " + (outsider ? "posts aren't shown." : "this bridge's server loads posts for you."),
+        permission.choice(SOURCES) === true, (on) => permission.choose(SOURCES, on)),
+    ]));
+  }
+
+  function renderGeneralSettings(app) {
+    renderSourcesCard(app);
+    renderPreferencesCard(app);
+    renderRoomRecoveryCard(app);
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Follows" }),
+      el("div", { class: "sub", text: "Bring over who you follow from another Bluesky account, or from a file." }),
+      el("div", { class: "row" }, [
+        plainButton("Following list", openFollowingList),
+        plainButton("Import follows", openImportFollowsModal),
+      ]),
+    ]));
+  }
+
+  // What is about a room, in one the user chooses: everything else is the
+  // same wherever the widget is opened.
+  const rooms = roomChooser({ api: api });
+
+  // What is about a room runs in it: the bot answers there.
+  function roomAction(path, roomId, body, btn, after) {
+    if (btn) btn.disabled = true;
+    return api(path, { method: "POST", body: Object.assign({ room_id: roomId }, body || {}) })
+      .then(() => { toast("Done. The bot's answer is in that room.", true); if (after) after(); })
+      .catch((e) => toast(e.message, false))
+      .finally(() => { if (btn) btn.disabled = false; });
+  }
+  function backfillItems(roomId) {
+    return [
+      { label: "Backfill latest " + ctx.backfill_default_count + " posts", run: (btn) => roomAction("/widget/api/backfill", roomId, null, btn) },
+      ctx.is_admin ? { label: "Backfill custom amount…", run: (btn) => askNumber("Backfill", "Number of posts").then((n) => { if (n) roomAction("/widget/api/backfill", roomId, { count: n }, btn); }) } : null,
+    ];
+  }
+  // A space has no timeline for the bot to ask in, so this asks here.
+  function replaceSpace(path, body, after) {
+    return { label: "Replace space", confirm: { title: "Replace this space?", button: "Replace space", points: [
+      "A new space is made, and every room in this one is moved into it, in the same order.",
+      "This space is emptied and marked as replaced. The rooms themselves don't change.",
+      "You're invited to the new space: accept the invite to see it.",
+    ] }, run: (btn) => {
+      btn.disabled = true;
+      return api(path, { method: "POST", body: body })
+        .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } };
+  }
+  // What each of these does, said before it is done (see confirmDialog).
+  const ASKS_IN_ROOM = "The bot then asks you to confirm in the room. Nothing happens until you do.";
+  const REPLACE_ROOM = { title: "Replace this room?", button: "Replace room", danger: true, text: "A new room takes this one's place. Nothing changes on Bluesky.", points: [
+    "A new room is made for the same purpose, set up the way the bridge sets rooms up now, and linked to this one.",
+    "This room is closed off (tombstoned) and renamed to end in \"(Replaced\" and the date. Nobody is removed from it, and its history stays.",
+    "For a Profile Room or an account's room, the other people of this server in it are invited to the new one too.",
+    "A Profile Room shared with another bridge can't be replaced: that bridge would be left in the old one.",
+    ASKS_IN_ROOM,
+  ] };
+  const REPLACE_NOTIFICATIONS = { title: "Replace your notifications room?", button: "Replace room", danger: true, points: [
+    "A new notifications room is made, and the bot's notifications go there from then on.",
+    "This one is closed off (tombstoned) and renamed to end in \"(Replaced\" and the date. Its history stays.",
+    ASKS_IN_ROOM,
+  ] };
+  function unlinkProfile(who) {
+    return { title: "Unlink " + (who || "this identity") + " from its Profile Room?", button: "Unlink", danger: true, points: [
+      "Nothing posted in the room is published any more.",
+      "Anyone with enough power in the room could then make it a different identity's Profile Room.",
+      "Nothing is told to Bluesky or deleted: the handle, DID, posts, follows and followers all stay. You can link the identity to a room again later.",
+      "Posts already made are still built from the room's messages, so keep the bot in it.",
+      ASKS_IN_ROOM,
+    ] };
+  }
+  function deleteProfile(who) {
+    return { title: "Delete " + (who || "this identity") + "?", button: "Delete identity", danger: true, text: "This can't be undone.", points: [
+      "Bluesky is told the account is deleted: the profile and every post disappear there, and the DID is retired for good.",
+      "Its signing key, follows and all record of its posts are erased here, and the handle is freed.",
+      "You're removed from the other rooms the bridge put you in (followed accounts, chats, notifications) and from your space.",
+      "The Profile Room stays, renamed to end in \"(Deleted)\", for you to leave when you like.",
+      "The bot lists all of this in the room and asks you to confirm there. Nothing happens until you do.",
+    ] };
+  }
+
+  // -- Admin -----------------------------------------------------------------
+
+  function renderAdminTab(app) {
+    const tab = (id, label, iconName) => ({ label: label, icon: iconName, active: adminSubTab === id, onclick: () => { adminSubTab = id; render(); } });
+    app.appendChild(pillTabs([
+      tab("access", "Access", "key"), tab("identities", "Identities", "user-profile"), tab("rooms", "Rooms", "room"), tab("settings", "Settings", "settings"),
+    ]));
+    if (adminSubTab === "identities") renderAdminIdentitiesSubTab(app);
+    else if (adminSubTab === "rooms") renderAdminRoomsSubTab(app);
+    else if (adminSubTab === "settings") renderAdminSettingsSubTab(app);
+    else renderAdminAccessSubTab(app);
+  }
+
+  // Grants, as "]allow", "]disallow" and "]allowed". Every grant here is
+  // full; a ban outranks the user's homeserver's grant.
+  function renderAdminAccessSubTab(app) {
+    const RULE_TYPES = ["mxid", "homeserver"];
+    const typeSelect = dropdown(RULE_TYPES, "mxid", null, "Rule type");
+    // Which domain a grant puts new identities on: only shown when the
+    // bridge has more than one; "" keeps a grant's stored domain.
+    const domainSelect = dropdown([{ value: "", label: "Domain: keep" }], "", null, "Domain");
+    domainSelect.classList.add("hidden");
+    const valueInput = el("input", { type: "text", placeholder: "@user:example.org or example.org" });
+    const statusLine = el("div", { class: "sub", text: "" });
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
+
+    function grantAction(path, body, btn) {
+      return doAction(path, body, btn).then(loadGrants);
+    }
+    function loadGrants() {
+      api("/widget/api/admin/grants").then((data) => {
+        statusLine.textContent = "Third-party access is currently " + (data.third_party_access ? "ON" : "OFF") + ".";
+        const hasDomains = (data.domains || []).length > 1;
+        if (hasDomains) domainSelect.setOptions([{ value: "", label: "Domain: keep" }].concat(data.domains.map((d) => ({ value: d, label: d }))));
+        domainSelect.classList.toggle("hidden", !hasDomains);
+        list.innerHTML = "";
+        if (!data.grants.length) { list.appendChild(el("div", { class: "muted", text: "No grants yet." })); return; }
+        data.grants.forEach((g) => {
+          const who = { rule_type: g.rule_type, value: g.value };
+          const banned = g.tier === "banned";
+          let button;
+          if (banned) button = plainButton("Unban", (e) => grantAction("/widget/api/admin/allow", who, e.currentTarget));
+          else if (g.rule_type === "mxid") button = dangerButton("Ban", (e) => grantAction("/widget/api/admin/disallow", who, e.currentTarget));
+          else button = dangerButton("Revoke", (e) => grantAction("/widget/api/admin/disallow", who, e.currentTarget));
+          list.appendChild(el("div", { class: "list-item" }, [
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: g.rule_type + ": " + g.value }),
+              el("div", { class: "note", title: fullDateTime(g.granted_at), text: "tier: " + g.tier + (g.domain ? " · on " + g.domain : "") +
+                " · granted by " + g.granted_by + (g.granted_at ? " · " + timeAgo(g.granted_at) : "") }),
+            ]),
+            small(button),
+          ]));
+        });
+      }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+    }
+
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Third-party access" }),
+      el("div", { class: "sub", text: "Let a user or a whole homeserver use this bridge like a user of this server. A homeserver grant asks you to reply \"confirm\" in your notifications room first. Banning a user outranks their homeserver's grant." }),
+      statusLine,
+      el("div", { class: "row" }, [typeSelect, domainSelect]),
+      el("div", { class: "row" }, [
+        valueInput,
+        primaryButton("Grant", (e) => {
+          if (!valueInput.value.trim()) return;
+          const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
+          if (domainSelect.value) body.domain = domainSelect.value;
+          grantAction("/widget/api/admin/allow", body, e.target).then(() => { valueInput.value = ""; });
+        }),
+        // Acts on what is typed, so a user can be banned before they have a grant of their own.
+        dangerButton("Disallow", (e) => {
+          if (!valueInput.value.trim()) return;
+          grantAction("/widget/api/admin/disallow", { rule_type: typeSelect.value, value: valueInput.value.trim() }, e.target)
+            .then(() => { valueInput.value = ""; });
+        }),
+      ]),
+      list,
+    ]));
+    loadGrants();
+  }
+
+  function renderAdminIdentitiesSubTab(app) {
+    let allItems = [];
+    const filterInput = el("input", { type: "search", placeholder: "Filter by handle, owner, DID…" });
+    const countLine = el("div", { class: "sub", text: "" });
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
+
+    function renderList() {
+      const q = filterInput.value.trim().toLowerCase();
+      const filtered = allItems.filter((it) => {
+        if (!q) return true;
+        return (it.handle + " " + it.owner_matrix_id + " " + it.did + " " + (it.room_id || "")).toLowerCase().indexOf(q) !== -1;
+      });
+      list.innerHTML = "";
+      countLine.textContent = filtered.length + " of " + allItems.length + " identities.";
+      if (!filtered.length) {
+        list.appendChild(el("div", { class: "muted", text: "No matching identities." }));
+        return;
+      }
+      filtered.forEach((it) => {
+        const badges = [badge("profile", true)];
+        if (!it.registered) badges.push(badge("not registered"));
+        if (!it.active) badges.push(badge("inactive"));
+        list.appendChild(el("div", { class: "list-item" }, [
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, badges.concat([el("span", { text: "@" + it.handle })])),
+            el("div", { class: "note", text: "owner: " + it.owner_matrix_id + " · " + it.did + (it.room_id ? " · room: " + it.room_id : " · no Profile Room") }),
+          ]),
+        ]));
+      });
+    }
+
+    filterInput.addEventListener("input", renderList);
+
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Identities" }),
+      el("div", { class: "sub", text: "Every Bluesky account this bridge hosts." }),
+      el("div", { class: "row" }, [filterInput]),
+      countLine,
+      list,
+    ]));
+
+    api("/widget/api/admin/identities").then((data) => {
+      allItems = data.identities;
+      renderList();
+    }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+  }
+
+  // An admin's actions on one of the bridge's rooms. Those the bot answers
+  // in the room need them in it: "Invite me" gets them there.
+  function adminRoomMenu(it) {
+    const id = it.room_id;
+    const replace = { label: "Replace room", confirm: REPLACE_ROOM, run: (btn) => roomAction("/widget/api/replace_room", id, null, btn) };
+    let items = [];
+    if (it.kind === "Profile") {
+      items = [replace];
+      if (it.owner_matrix_id === ctx.matrix_user_id) {
+        items.push({ label: "Unlink profile", danger: true, confirm: unlinkProfile("@" + it.maps_to), run: (btn) => roomAction("/widget/api/unlink_profile", id, null, btn) });
+        items.push({ label: "Delete profile", danger: true, confirm: deleteProfile("@" + it.maps_to), run: (btn) => roomAction("/widget/api/delete_profile", id, null, btn) });
+      }
+    } else if (it.kind === "Remote User") items = backfillItems(id).concat([replace]);
+    else if (it.kind === "Notifications") items = [Object.assign({}, replace, { confirm: REPLACE_NOTIFICATIONS })];
+    else if (it.kind === "Chat") items = [replace];
+    else if (it.kind === "Space" && it.owner_matrix_id) items = [replaceSpace("/widget/api/admin/replace_space", { user: it.owner_matrix_id })];
+    return moreMenu([{ label: "Invite me", run: (btn) => {
+      btn.disabled = true;
+      api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })
+        .then(() => toast("Invited, check your invites.", true))
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } }].concat(items), "Room actions");
+  }
+
+  function renderAdminRoomsSubTab(app) {
+    let allItems = [];
+    const filterInput = el("input", { type: "search", placeholder: "Filter by room id, maps to, owner…" });
+    const kindSelect = dropdown([{ value: "all", label: "All kinds" }], "all", () => renderList(), "Kind");
+    const countLine = el("div", { class: "sub", text: "" });
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
+
+    function renderList() {
+      const q = filterInput.value.trim().toLowerCase();
+      const kind = kindSelect.value;
+      const filtered = allItems.filter((it) => {
+        if (kind !== "all" && it.kind !== kind) return false;
+        if (!q) return true;
+        return (it.room_id + " " + it.kind + " " + it.maps_to + " " + (it.owner_matrix_id || "")).toLowerCase().indexOf(q) !== -1;
+      });
+      list.innerHTML = "";
+      countLine.textContent = filtered.length + " of " + allItems.length + " rooms.";
+      if (!filtered.length) {
+        list.appendChild(el("div", { class: "muted", text: "No matching rooms." }));
+        return;
+      }
+      filtered.forEach((it) => {
+        list.appendChild(el("div", { class: "list-item" }, [
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, [badge(it.kind, true), el("span", { text: it.room_id })]),
+            el("div", { class: "note", text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "shared, no single owner") }),
+          ]),
+          adminRoomMenu(it),
+        ]));
+      });
+    }
+
+    filterInput.addEventListener("input", renderList);
+
+    const backstageBody = el("div", {}, [el("div", { class: "muted", text: "Loading…" })]);
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Backstage space" }),
+      el("div", { class: "sub", text: "A single shared space every ghost joins once, so Remote User Rooms and Profile Rooms can let them join without an invite every time. Never used for chat or notifications rooms." }),
+      backstageBody,
+    ]));
+
+    api("/widget/api/admin/backstage_space").then((data) => {
+      backstageBody.innerHTML = "";
+      if (!data.enabled) {
+        backstageBody.appendChild(el("div", { class: "muted", text: "Disabled (bridge.backstage_space_enabled is off)." + (data.room_id ? " Room ID from before it was disabled: " + data.room_id : "") }));
+        return;
+      }
+      backstageBody.appendChild(el("div", { class: "row" }, [
+        el("span", { class: "mono grow", text: data.room_id || "(not created yet)" }),
+        plainButton("Receive Invite",
+          withConfirm("Receive an invite to the backstage space?", (btn) => {
+            return api("/widget/api/admin/backstage_space/invite", { method: "POST", body: {} })
+              .then(() => toast("Invited, check your invites.", true))
+              .catch((err) => toast(err.message, false))
+              .finally(() => { btn.disabled = false; });
+          })),
+      ]));
+    }).catch(() => { backstageBody.innerHTML = ""; backstageBody.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Mapped rooms" }),
+      el("div", { class: "sub", text: "Every Matrix room this bridge manages, and what it stands for on Bluesky." }),
+      el("div", { class: "row" }, [filterInput, kindSelect]),
+      countLine,
+      list,
+    ]));
+
+    api("/widget/api/admin/rooms").then((data) => {
+      allItems = data.rooms;
+      const kinds = Array.from(new Set(allItems.map((it) => it.kind))).sort();
+      kindSelect.setOptions([{ value: "all", label: "All kinds" }].concat(kinds));
+      renderList();
+    }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+  }
+
+  function renderAdminSettingsSubTab(app) {
+    let allItems = [];
+    const filterInput = el("input", { type: "search", placeholder: "Filter by key, label, description…" });
+    const sectionSelect = dropdown([{ value: "all", label: "All sections" }], "all", () => renderList(), "Section");
+    const countLine = el("div", { class: "sub", text: "" });
+    const banner = el("div", { class: "source-notice hidden" });
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
+
+    function valueControl(item) {
+      if (item.sensitive) {
+        return el("div", { class: "row note" }, [icon("lock"), el("span", { text: "Set in config.yaml, not shown here." })]);
+      }
+      if (item.type === "bool") return toggleRow("", "", item.value, null, !item.editable);
+      if (item.type === "enum") {
+        const choice = dropdown(item.enum_choices || [], item.value, null, item.label);
+        choice.disabled = !item.editable;
+        return choice;
+      }
+      if (item.type === "list_str") {
+        return el("textarea", { rows: "3", disabled: item.editable ? null : "disabled", text: (item.value || []).join("\n") });
+      }
+      const inputType = (item.type === "int" || item.type === "float") ? "number" : "text";
+      return el("input", Object.assign(
+        { type: inputType, value: item.value === null || item.value === undefined ? "" : String(item.value) },
+        item.type === "float" ? { step: "any" } : {},
+        item.editable ? {} : { disabled: "disabled" },
+      ));
+    }
+
+    function coerceValue(item, control) {
+      if (item.type === "bool") return control.input.checked;
+      if (item.type === "int") {
+        const n = parseInt(control.value, 10);
+        if (Number.isNaN(n)) throw new Error("Enter a whole number.");
+        return n;
+      }
+      if (item.type === "float") {
+        const n = parseFloat(control.value);
+        if (Number.isNaN(n)) throw new Error("Enter a number.");
+        return n;
+      }
+      if (item.type === "list_str") {
+        return control.value.split("\n").map((s) => s.trim()).filter((s) => s.length);
+      }
+      return control.value;
+    }
+
+    function renderList() {
+      const q = filterInput.value.trim().toLowerCase();
+      const section = sectionSelect.value;
+      const filtered = allItems.filter((it) => {
+        if (section !== "all" && it.section !== section) return false;
+        if (!q) return true;
+        return (it.key + " " + it.label + " " + it.description).toLowerCase().indexOf(q) !== -1;
+      });
+      list.innerHTML = "";
+      countLine.textContent = filtered.length + " of " + allItems.length + " settings.";
+      if (!filtered.length) {
+        list.appendChild(el("div", { class: "muted", text: "No matching settings." }));
+        return;
+      }
+      filtered.forEach((it) => {
+        const control = valueControl(it);
+        const badges = [badge(it.section, true), badge(
+          it.sensitive ? "secret" : !it.editable ? "config.yaml only" : it.source === "database" ? "database override" : "config.yaml")];
+
+        const actions = [];
+        if (it.editable) {
+          actions.push(small(primaryButton("Save", (e) => {
+            let value;
+            try { value = coerceValue(it, control); } catch (err) { toast(err.message, false); return; }
+            doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key), { value: value }, e.currentTarget).then(loadSettings);
+          })));
+          if (it.source === "database") {
+            actions.push(small(plainButton("Reset to config.yaml value", (e) =>
+              doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key) + "/reset", {}, e.currentTarget).then(loadSettings))));
+          }
+        }
+
+        list.appendChild(el("div", { class: "list-item stack" }, [
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, [el("span", { text: it.label })].concat(badges)),
+            el("div", { class: "mono muted", text: it.key }),
+            el("div", { class: "note", text: it.description }),
+            el("div", { class: "value" }, [control]),
+          ]),
+          el("div", { class: "actions" }, actions),
+        ]));
+      });
+    }
+
+    function loadSettings() {
+      api("/widget/api/admin/settings").then((data) => {
+        allItems = data.settings;
+        banner.classList.toggle("hidden", !!data.overrides_enabled);
+        banner.textContent = data.overrides_enabled ? "" :
+          "Database setting overrides are disabled for this deployment (bridge.allow_db_setting_overrides: false). Every setting below is config.yaml only.";
+        const sections = Array.from(new Set(allItems.map((it) => it.section))).sort();
+        sectionSelect.setOptions([{ value: "all", label: "All sections" }].concat(sections));
+        renderList();
+      }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+    }
+
+    filterInput.addEventListener("input", renderList);
+
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Settings" }),
+      el("div", { class: "sub", text: "Every bridge setting, documented here whether or not it can be changed from this page." }),
+      banner,
+      el("div", { class: "row" }, [filterInput, sectionSelect]),
+      countLine,
+      list,
+    ]));
+
+    loadSettings();
+  }
+
+  async function loadContext() {
+    const first = !ctx;
+    ctx = bridge.absent ? localContext() : await api("/widget/api/context");
+    contextKnown();
+    rememberHints();
+    loadIdentityState();
+    // Home is drawn already: leave its feed and search box alone.
+    if (first && homeState && currentTab === "home" && !profileView && !threadView && !createIdentityView) { renderSidebar(); refreshHomeMenu(); }
+    else render();
+  }
+
+  let startGeneration = 0;
+  let connectError = "";
+  let connecting = null;
+
+  function failConnecting(message) {
+    startGeneration++;
+    connectError = message;
+    if (signIn) signIn.fail(new Error(message));
+    render();
+  }
+
+  function renderConnectError(app) {
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Couldn't connect" }),
+      el("div", { class: "sub", text: connectError }),
+      el("div", { class: "row" }, [primaryButton("Retry", () => start())]),
+    ]));
+  }
+
+  // "Connecting…", in place of whatever needs the sign-in.
+  function connectingNode() {
+    if (!connecting) {
+      const cancelBtn = plainButton("Cancel", () => failConnecting("Cancelled."));
+      cancelBtn.classList.add("hidden");
+      connecting = el("div", { class: "spinner" }, [el("div", { text: "Connecting…" }), cancelBtn]);
+      setTimeout(() => { cancelBtn.classList.remove("hidden"); }, 3000);
+    }
+    return connecting;
+  }
+
+  async function start() {
+    const myGeneration = ++startGeneration;
+    sessionId = null;
+    homeState = null;
+    connecting = null;
+    connectError = "";
+    signIn = {};
+    signIn.done = new Promise((resolve, reject) => { signIn.ok = resolve; signIn.fail = reject; });
+    signIn.done.catch(() => {});
+    render();
+    try {
+      bridge.restart = start; // the Sign In button starts again
+      await findBridge(params);
+      if (myGeneration !== startGeneration) return;
+      if (!bridge.absent) {
+        const creds = await getOpenIdToken();
+        if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
+        const session = await api("/widget/api/session", {
+          method: "POST",
+          body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
+        });
+        if (myGeneration !== startGeneration) return;
+        if (!tooOld(session) && acceptSession(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
+      }
+      if (bridge.absent) outsider = true;
+      signIn.ok();
+      if (refreshHome) refreshHome();
+      await loadContext();
+    } catch (e) {
+      if (myGeneration !== startGeneration) return;
+      failConnecting(e.message);
+    }
+  }
+
+  let collapsedBefore = false;
+  try { collapsedBefore = localStorage.getItem("bluesky-bridge-sidebar-collapsed") === "1"; } catch (e) {}
+  initSidebar("bluesky-bridge-sidebar-width", collapsedBefore);
+  initFloatingButtons(() => { mobileMenuOpen = true; render(); });
+
+  start();
+})();
+</script>
+</body>
+</html>
+""").replace("/*DIRECT_JS*/", _DIRECT_FILE.read_text(encoding="utf-8")).replace("/*HLS_VERSION*/", HLS_VERSION),
+            nav=[("public", "Home"), ("user-profile-solid", "Profile"), ("settings", "Settings")])

@@ -215,6 +215,31 @@ def test_a_bundled_copy_may_run_the_current_page_of_the_bridges_it_was_made_for(
     assert '"live"' in readme and ", ".join(origins) in readme
 
 
+def test_a_bundled_copy_is_made_with_the_standard_library_alone(tmp_path) -> None:
+    """``python -m bridge.widget_export`` runs where none of the bridge's
+    dependencies are installed (``-S``: no site-packages), and writes just
+    what it writes with them."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from bridge.widget_export import main
+
+    repo = Path(__file__).resolve().parent.parent
+    code = ("import importlib.util, runpy, sys\n"
+            "assert importlib.util.find_spec('fastapi') is None, 'site-packages were found'\n"
+            "sys.path.insert(0, sys.argv.pop(1))\n"
+            "runpy.run_module('bridge.widget_export', run_name='__main__')\n")
+    live = ["--live", "https://bridge.example.org"]
+    done = subprocess.run([sys.executable, "-S", "-E", "-c", code, str(repo), str(tmp_path / "plain"), *live],
+                          cwd=repo, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert main([str(tmp_path / "full"), *live]) == 0
+    plain = {p.relative_to(tmp_path / "plain"): p.read_bytes() for p in (tmp_path / "plain").rglob("*") if p.is_file()}
+    full = {p.relative_to(tmp_path / "full"): p.read_bytes() for p in (tmp_path / "full").rglob("*") if p.is_file()}
+    assert plain and plain == full
+
+
 # What the loader does, run in a small fake page by node (widget_loader_harness.js).
 
 _MANIFEST = {"loader_min": 1, "api": 1, "api_min": 1,

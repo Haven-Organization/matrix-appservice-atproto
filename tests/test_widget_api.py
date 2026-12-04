@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 import bridge.widget as widget
 import bridge.widget_browse as browse
+import bridge.widget_page as widget_page
 from bridge.atproto.handles import HandlePolicy
 from bridge.atproto.identity import Fetched
 from bridge.bridge_settings import KEY_PREFIX
@@ -235,11 +236,11 @@ def test_api_needs_a_session(env):
 def test_video_player_is_served(env):
     page = _page_text(env.client)
     # Beside the page in a bundled copy, from the bridge otherwise.
-    assert f'(BUNDLED ? "" : "/widget/") + "hls.js?v={widget._HLS_VERSION}"' in page and "/*HLS_VERSION*/" not in page
+    assert f'(BUNDLED ? "" : "/widget/") + "hls.js?v={widget_page.HLS_VERSION}"' in page and "/*HLS_VERSION*/" not in page
     response = env.client.get("/widget/hls.js")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/javascript")
-    assert f'"{widget._HLS_VERSION}"' in response.text
+    assert f'"{widget_page.HLS_VERSION}"' in response.text
     assert response.headers["content-encoding"] == "gzip"
     plain = env.client.get("/widget/hls.js", headers={"Accept-Encoding": "identity"})
     assert "content-encoding" not in plain.headers and plain.content == response.content
