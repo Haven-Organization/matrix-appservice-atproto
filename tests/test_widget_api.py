@@ -233,7 +233,8 @@ def test_api_needs_a_session(env):
 
 def test_video_player_is_served(env):
     page = _page_text(env.client)
-    assert f"/widget/hls.js?v={widget._HLS_VERSION}" in page and "/*HLS_VERSION*/" not in page
+    # Beside the page in a bundled copy, from the bridge otherwise.
+    assert f'(BUNDLED ? "" : "/widget/") + "hls.js?v={widget._HLS_VERSION}"' in page and "/*HLS_VERSION*/" not in page
     response = env.client.get("/widget/hls.js")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/javascript")

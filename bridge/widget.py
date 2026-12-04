@@ -68,7 +68,7 @@ from bridge.synapse_client import SynapseError
 from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
-from bridge.widget_ui import Page, build_page, font_response
+from bridge.widget_ui import API_MIN, API_VERSION, Page, build_page, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -212,7 +212,10 @@ async def widget_session(request: Request) -> JSONResponse:
         user = await widget_outsiders.verify(request, server_name, access_token)
     else:
         raise HTTPException(403, f"This widget only works for accounts on {config.synapse.server_name}.")
-    return JSONResponse({"session_id": _new_session(user, outsider=outsider), "matrix_user_id": user, "outsider": outsider})
+    return JSONResponse({
+        "session_id": _new_session(user, outsider=outsider), "matrix_user_id": user, "outsider": outsider,
+        "api": API_VERSION, "api_min": API_MIN,
+    })
 
 
 # -- what the page shows ----------------------------------------------------------
@@ -1206,7 +1209,17 @@ _PAGE = Page(build_page(r"""<!doctype html>
       method: "POST",
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
+    if (tooOld(session)) throw new Error(NO_BRIDGE);
     sessionId = session.session_id; outsider = !!session.outsider;
+  }
+
+  // A bundled copy older than its bridge has to do without it.
+  function tooOld(session) {
+    if (!(session.api_min > WIDGET_API)) return false;
+    bridge.absent = true;
+    bridge.why = "old";
+    sessionId = null;
+    return true;
   }
 
   let sessionRefreshPromise = null;
@@ -1224,11 +1237,12 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function api(path, opts, _isRetry) {
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
+    if (bridge.absent) throw new Error(NO_BRIDGE);
     if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     const body = opts.raw ? opts.raw : (opts.body ? JSON.stringify(opts.body) : undefined);
-    const res = await fetch(path, { method: opts.method || "GET", headers, body });
+    const res = await fetch(bridge.url(path), { method: opts.method || "GET", headers, body });
     if (res.status === 401 && !_isRetry && path !== "/widget/api/session") {
       try {
         await refreshSession();
@@ -1364,6 +1378,20 @@ _PAGE = Page(build_page(r"""<!doctype html>
   const HINTS_STORAGE_KEY = "bluesky-bridge-hints";
   const hints = recall(HINTS_STORAGE_KEY);
   function known() { return ctx || hints; }
+
+  const NO_BRIDGE = "That needs a Bluesky bridge, and there's none for your homeserver here.";
+  // What the bridge would say of someone it doesn't serve, said by the page
+  // itself where there is no bridge.
+  function localContext() {
+    const user = userFromAddress(params);
+    const localpart = user.slice(1, user.indexOf(":")), server = user.slice(user.indexOf(":") + 1);
+    const label = localpart.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    return {
+      matrix_user_id: user, is_admin: false, has_profile: false, has_profile_room: false, can_import: false,
+      profile: { access: "none", handle: user ? "@" + label + "." + server : "", problem: null, custom: false, display_name: localpart },
+      own_handle: null, domain: "", backfill_default_count: 0, command_prefix: "]", no_bridge: bridge.why || "none",
+    };
+  }
   function rememberHints() {
     remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, can_import: ctx.can_import });
   }
@@ -1539,7 +1567,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function loadHls() {
     if (!hlsLoad) {
       hlsLoad = new Promise((resolve, reject) => {
-        const script = el("script", { src: "/widget/hls.js?v=/*HLS_VERSION*/" });
+        const script = el("script", { src: (BUNDLED ? "" : "/widget/") + "hls.js?v=/*HLS_VERSION*/" });
         script.onload = () => window.Hls ? resolve(window.Hls) : reject(new Error("hls.js didn't load"));
         script.onerror = () => { script.remove(); reject(new Error("hls.js didn't load")); };
         document.head.appendChild(script);
@@ -1785,7 +1813,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading && !sessionId && (state.feed === "following" || permission.choice(SOURCES) !== true)) nodes.push(connectingNode());
+      if (state.loading && !sessionId && !bridge.absent && (state.feed === "following" || permission.choice(SOURCES) !== true)) nodes.push(connectingNode());
       else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
@@ -1940,7 +1968,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = outsider ? Promise.resolve("") : fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = outsider ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -2616,7 +2644,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   async function loadContext() {
     const first = !ctx;
-    ctx = await api("/widget/api/context");
+    ctx = bridge.absent ? localContext() : await api("/widget/api/context");
     contextKnown();
     rememberHints();
     loadIdentityState();
@@ -2666,14 +2694,19 @@ _PAGE = Page(build_page(r"""<!doctype html>
     signIn.done.catch(() => {});
     render();
     try {
-      const creds = await getOpenIdToken();
-      if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
-      const session = await api("/widget/api/session", {
-        method: "POST",
-        body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
-      });
+      await findBridge(params);
       if (myGeneration !== startGeneration) return;
-      sessionId = session.session_id; outsider = !!session.outsider;
+      if (!bridge.absent) {
+        const creds = await getOpenIdToken();
+        if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
+        const session = await api("/widget/api/session", {
+          method: "POST",
+          body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
+        });
+        if (myGeneration !== startGeneration) return;
+        if (!tooOld(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
+      }
+      if (bridge.absent) outsider = true;
       signIn.ok();
       if (refreshHome) refreshHome();
       await loadContext();
