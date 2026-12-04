@@ -25,6 +25,14 @@ bridge:
   # written into every account's public identity record.
   public_base_url: https://pds.example.org
 
+  # More domains this bridge serves, each at its own address and for the
+  # users of one homeserver (matrix_server_name, default: the domain). For
+  # now an additional domain's address serves only the widget.
+  # additional_domains:
+  #   - domain: example.com
+  #     public_base_url: https://pds.example.com
+  #     matrix_server_name: example.com
+
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1
   listen_port: 8091

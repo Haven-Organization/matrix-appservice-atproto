@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from fastapi import FastAPI
 
+from bridge.additional_domains import AdditionalDomain
 from bridge.config import BridgeConfig
 from bridge.repository import BridgeRepository
 
@@ -277,6 +278,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.backstage_space_enabled", "bridge", "backstage_space_enabled", "Backstage space", "Keep one hidden space every ghost joins once, so ghosts can join bridge rooms without an invite each time."),
         _int_field("bridge.widget_requests_per_minute", "bridge", "widget_requests_per_minute", "Widget requests per minute", "How many feed pages, searches and threads one user's widget may ask for each minute. 0: no limit.", minimum=0),
         _bool_field("bridge.widget_other_homeservers", "bridge", "widget_other_homeservers", "Widget for other homeservers", "Let users of other homeservers sign in to the widget. Without a grant they can only browse, loading everything from its source rather than through this server."),
+        _list_str_field("bridge.additional_domains", "bridge", "additional_domains", "Additional domains", "More domains this bridge serves at their own addresses, each for one homeserver's users. For now their addresses serve only the widget.", editable=False, container=tuple),
         # -- synapse: config.yaml only --
         _str_field("synapse.base_url", "synapse", "base_url", "Homeserver URL", "The homeserver's Client-Server API URL as the bridge reaches it. Set once at deployment.", editable=False),
         _str_field("synapse.server_name", "synapse", "server_name", "Server name", "The homeserver's server_name. Set once at deployment.", editable=False),
@@ -342,7 +344,10 @@ def definition_for(key: str) -> BridgeSettingDefinition | None:
 def value_of(config: BridgeConfig, definition: BridgeSettingDefinition) -> Any:
     """``definition``'s value in ``config``. Never call this for a sensitive
     definition when building a response; callers check that."""
-    return _get_value(config, definition)
+    value = _get_value(config, definition)
+    if isinstance(value, tuple) and value and isinstance(value[0], AdditionalDomain):
+        return [str(entry) for entry in value]  # shown as text, never edited
+    return value
 
 
 def validate_config(config: BridgeConfig) -> None:

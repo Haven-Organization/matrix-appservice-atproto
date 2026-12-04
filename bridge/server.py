@@ -44,6 +44,7 @@ from bridge.follows import unfollow_departed
 from bridge.remote_accounts import apply_room_settings
 from bridge.room_widget import add_missing_widgets
 from bridge.widget import router as widget_router
+from bridge.additional_domains import AdditionalDomainHosts
 from bridge.widget_ui import WidgetCors
 from bridge.widget_browse import router as widget_browse_router
 from bridge.repository import BridgeRepository
@@ -308,6 +309,7 @@ def create_app(
     )
     app.add_middleware(PublicCors)
     app.add_middleware(WidgetCors)
+    app.add_middleware(AdditionalDomainHosts)
     app.include_router(atproto_router)
     app.include_router(xrpc_router)
     app.include_router(admin_router)

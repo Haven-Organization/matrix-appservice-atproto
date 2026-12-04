@@ -14,6 +14,9 @@ from typing import Any
 
 import yaml
 
+from bridge import additional_domains
+from bridge.additional_domains import AdditionalDomain
+
 DEFAULT_CONFIG_PATH = "config.yaml"
 CONFIG_PATH_ENV_VAR = "BRIDGE_CONFIG"
 # Bluesky's current ("v2") public Jetstream instances, one per region. They
@@ -134,6 +137,9 @@ class BridgeSection:
     # Let users of other homeservers sign in to the widget. Without a grant
     # they can only browse, loading everything from its source.
     widget_other_homeservers: bool = False
+    # More domains this bridge serves, each for one homeserver's users
+    # (bridge.additional_domains, see bridge.additional_domains).
+    additional_domains: tuple[AdditionalDomain, ...] = ()
     # Let bridge admins change settings from the widget's Admin page, stored
     # in the database over what this file says. Always read from this file;
     # false ignores every stored change (without deleting it).
@@ -360,6 +366,15 @@ def _jetstream_urls(section: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
+def _additional_domains(bridge_raw: dict[str, Any], primary_domain: str, primary_base_url: str) -> tuple[AdditionalDomain, ...]:
+    try:
+        return additional_domains.parse(
+            bridge_raw.get("additional_domains"), primary_domain=str(primary_domain), primary_base_url=str(primary_base_url),
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     """Load and validate ``config.yaml``.
 
@@ -434,6 +449,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
         widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
         widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
+        additional_domains=_additional_domains(bridge_raw, bridge_raw.get("domain") or "", _require(bridge_raw, "public_base_url", "bridge")),
         allow_db_setting_overrides=bool(bridge_raw.get("allow_db_setting_overrides", True)),
     )
 
