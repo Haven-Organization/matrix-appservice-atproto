@@ -45,7 +45,7 @@ from bridge.remote_accounts import apply_room_settings
 from bridge.room_widget import add_missing_widgets
 from bridge.widget import router as widget_router
 from bridge.additional_domains import AdditionalDomainHosts
-from bridge.domains import AdditionalLabelHosts, HandleDomains, build_handle_domains
+from bridge.domains import AdditionalLabelHosts, HandleDomains, build_handle_domains, refresh_grant_domains
 from bridge.widget_ui import WidgetCors
 from bridge.widget_browse import router as widget_browse_router
 from bridge.repository import BridgeRepository
@@ -237,6 +237,7 @@ def create_app(
         app.state.service_client = httpx.AsyncClient(timeout=15.0)
 
         app.state.handle_policy = build_handle_policy(effective)
+        await refresh_grant_domains(app)
         app.state.handle_prober = build_handle_prober(app.state.service_client, effective)
 
         app.state.synapse = synapse or SynapseClient(

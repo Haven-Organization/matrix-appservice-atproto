@@ -458,6 +458,7 @@ async def reapply_settings(app: FastAPI, previous: BridgeConfig) -> None:
     # Imported here: these modules import much of the bridge, and
     # bridge.server imports this module through bridge.widget.
     from bridge.chat import ensure_all_declarations
+    from bridge.domains import refresh_grant_domains
     from bridge.follows import run_in_background
     from bridge.remote_accounts import apply_room_settings
     from bridge.server import build_handle_policy, build_handle_prober, sync_bot_profile
@@ -466,6 +467,7 @@ async def reapply_settings(app: FastAPI, previous: BridgeConfig) -> None:
     changed = changed_keys(previous, config)
     if changed & _HANDLE_KEYS:
         app.state.handle_policy = build_handle_policy(config)
+        await refresh_grant_domains(app)
         app.state.handle_prober = build_handle_prober(app.state.service_client, config)
         app.state.pds.update_settings(
             handle_policy=app.state.handle_policy, handle_prober=app.state.handle_prober, relays=config.atproto.relays

@@ -14,6 +14,16 @@ there, everyone else on the primary domain. Users of other homeservers
 (let in by a grant, see ``bridge.third_party``) are on the primary domain
 under labels ending in ``--<their homeserver>`` (``alice--matrix-org``). No
 other label may contain ``--``, so theirs can never be a local user's.
+
+A grant may name a domain (``]allow ... domain example.com``): the
+granted users' new handles then go there instead. The user's own grant
+names it first, else their homeserver's. On an additional domain their
+labels are plain (``alice@example.com``), as that domain's own users'
+are; on the primary they keep the ``--`` form. Users of an additional
+domain's own homeserver stay on it whatever a grant says, and nothing
+moves an identity that already exists. The grants' domains are kept here
+in memory (``set_grants``), as these methods can't wait on the database:
+``refresh_grant_domains`` reloads them at startup and after every change.
 """
 
 from __future__ import annotations
@@ -40,6 +50,8 @@ class HandleDomains:
         self.domain = primary.domain
         self.server_name = server_name.lower()
         self._additional = {entry.domain: (entry, policy) for entry, policy in additional}
+        # (rule_type, value) -> the domain a "full" grant names.
+        self._grant_domains: dict[tuple[str, str], str] = {}
 
     @property
     def domains(self) -> list[str]:
@@ -86,16 +98,39 @@ class HandleDomains:
 
     # -- whose labels -------------------------------------------------------------------
 
+    def set_grants(self, grants: Iterable[Any]) -> None:
+        """Remember the domains ``grants`` (``ThirdPartyAllow`` rows) name."""
+        self._grant_domains = {
+            (grant.rule_type, grant.value): grant.domain for grant in grants if grant.tier == "full" and grant.domain
+        }
+
+    def _home_domain(self, server: str) -> str | None:
+        """The domain of the homeserver ``server`` itself, if it has one."""
+        if server == self.server_name:
+            return self.domain
+        return next((d for d, (entry, _p) in self._additional.items() if entry.matrix_server_name == server), None)
+
     def user_domain(self, mxid: str) -> str:
-        """The domain ``mxid``'s handles are on."""
+        """The domain ``mxid``'s new handles are on: their homeserver's own,
+        else the one their grant names (theirs first, then their
+        homeserver's), else the primary."""
         server = mxid.partition(":")[2].lower()
-        return next((d for d, (entry, _p) in self._additional.items() if entry.matrix_server_name == server), self.domain)
+        home = self._home_domain(server)
+        if home is not None:
+            return home
+        for key in (("mxid", mxid), ("homeserver", server)):
+            named = self._grant_domains.get(key)
+            if named == self.domain or named in self._additional:
+                return named
+        return self.domain
 
     def _third_party_suffix(self, mxid: str) -> str | None:
         """``--<homeserver>`` for a user whose handles need one: a user of
-        another homeserver, with no additional domain of their own."""
+        another homeserver, with no additional domain of their own. On any
+        domain, the one a grant chose included, so such a handle can never
+        be the name of that domain's own users."""
         server = mxid.partition(":")[2].lower()
-        if server == self.server_name or self.user_domain(mxid) != self.domain:
+        if self._home_domain(server) is not None:
             return None
         return THIRD_PARTY_SEPARATOR + label_for_localpart(server)
 
@@ -104,9 +139,7 @@ class HandleDomains:
         their domain, with their homeserver after it if they need one."""
         local = label_for_localpart(mxid.removeprefix("@").partition(":")[0])
         suffix = self._third_party_suffix(mxid)
-        if suffix is not None:
-            return local + suffix
-        return self.stored(local, self.user_domain(mxid))
+        return self.stored(local + (suffix or ""), self.user_domain(mxid))
 
     def requested_label(self, mxid: str, text: str) -> str | None:
         """What ``mxid`` typed as a handle of theirs (``work``, ``Work``,
@@ -144,6 +177,11 @@ class HandleDomains:
                 RejectionKind.INVALID, f"Handles of users of your homeserver end in '{suffix}', with no other '--' before it."
             )
         return None
+
+
+async def refresh_grant_domains(app: Any) -> None:
+    """Reload the grants' domains into ``app.state.handle_policy``."""
+    app.state.handle_policy.set_grants(await app.state.repository.list_third_party_allows())
 
 
 def build_handle_domains(config: Any) -> HandleDomains:

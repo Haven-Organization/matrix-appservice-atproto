@@ -170,13 +170,16 @@ class ThirdPartyAllow:
     ``rule_type`` is ``mxid`` (one user) or ``homeserver`` (everyone on
     it). ``tier`` is ``full``, or for an ``mxid`` row ``banned``, which
     outranks a grant to their homeserver. ``granted_by``/``granted_at``
-    are for the record only."""
+    are for the record only. ``domain`` is the handle domain the granted
+    users' new identities go on (see ``bridge.domains``); ``None`` names
+    none, and a ban never has one."""
 
     rule_type: str
     value: str
     tier: str
     granted_by: str
     granted_at: str
+    domain: str | None = None
 
 
 @dataclass(frozen=True)
@@ -363,8 +366,12 @@ class BridgeRepository(Protocol):
     async def get_space_owner(self, room_id: str) -> str | None: ...
 
     # -- third-party access -----------------------------------------------
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str) -> None:
-        """Add or replace the grant for ``(rule_type, value)``."""
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str, domain: str | None = None
+    ) -> None:
+        """Add or replace the grant for ``(rule_type, value)``. ``domain``
+        ``None`` keeps a replaced grant's domain, ``""`` clears it; a ban
+        always clears it."""
         ...
 
     async def remove_third_party_allow(self, rule_type: str, value: str) -> None: ...

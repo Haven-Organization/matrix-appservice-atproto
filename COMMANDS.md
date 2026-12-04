@@ -301,9 +301,11 @@ Bridge-wide maintenance and who may use the bridge, gated to a server admin.
 
 ### `]allow mxid|homeserver <value>`
 
-**Syntax:** `]allow mxid @user:example.net` or `]allow homeserver example.net`. A trailing `full` is accepted, as in the other bridges, but changes nothing.
+**Syntax:** `]allow mxid @user:example.net` or `]allow homeserver example.net`, optionally followed by `domain example.com`. A `full` is accepted, as in the other bridges, but changes nothing.
 
 **What it does:** Lets users of another homeserver use the bridge: one user, or everyone on a homeserver. They may then do everything a local user can, identities included. A homeserver grant first posts a warning (it lets in every account on a server you don't control) and is only made once you reply "confirm" to it. A grant to one user takes effect at once.
+
+With `domain <domain>` (the bridge's `bridge.domain` or one of its `bridge.additional_domains`; any other is refused), the granted users' new identities get handles on that domain. Wherever they are, their handles keep their homeserver after their name (`@alice:example.net` gets `alice--example-net.example.com` on `example.com`), so they never take a name of that domain's own users. A user's own grant names the domain first, else their homeserver's grant, else it is `bridge.domain`. Users of a homeserver an additional domain is for always stay on that domain. Running `]allow` again for the same user or homeserver without `domain` keeps the domain already named; with one, it changes it. Identities that already exist never move.
 
 **Who can run it:** Bridge admins (`bridge.admins`, or a Synapse server admin if `synapse.admin_token` is set).
 
@@ -315,7 +317,7 @@ Bridge-wide maintenance and who may use the bridge, gated to a server admin.
 
 **Syntax:** `]disallow mxid @user:example.net` or `]disallow homeserver example.net`.
 
-**What it does:** For a homeserver, removes its grant. For one user, bans them: the ban outranks their homeserver's grant, and `]allow mxid` lifts it. Immediate. Nothing they already have is deleted: their identities stay, parked (nothing they post, reply or react goes out, and they can't run commands), until access is granted again or they run `]delete profile`, which always works.
+**What it does:** For a homeserver, removes its grant. For one user, bans them: the ban outranks their homeserver's grant, and `]allow mxid` lifts it. A ban drops any domain their own grant named. Immediate. Nothing they already have is deleted: their identities stay, parked (nothing they post, reply or react goes out, and they can't run commands), until access is granted again or they run `]delete profile`, which always works.
 
 **Who can run it:** Bridge admins.
 
@@ -325,7 +327,7 @@ Bridge-wide maintenance and who may use the bridge, gated to a server admin.
 
 **Syntax:** `]allowed`, no argument.
 
-**What it does:** Lists every grant and ban, who made it, and whether `bridge.third_party_access` is on.
+**What it does:** Lists every grant and ban, who made it, the domain a grant names (if any), and whether `bridge.third_party_access` is on.
 
 **Who can run it:** Bridge admins.
 

@@ -179,12 +179,15 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 -- Grants letting users of other homeservers use the bridge (]allow).
 -- rule_type: mxid or homeserver; tier: full, or banned (mxid rows only).
+-- domain: the handle domain new identities of the granted users go on
+-- (NULL: none named, so the primary unless another grant names one).
 CREATE TABLE IF NOT EXISTS third_party_allowlist (
     rule_type TEXT NOT NULL,
     value TEXT NOT NULL,
     tier TEXT NOT NULL,
     granted_by TEXT NOT NULL,
     granted_at TEXT NOT NULL,
+    domain TEXT,
     PRIMARY KEY (rule_type, value)
 );
 
@@ -208,6 +211,7 @@ _ADDED_COLUMNS = (
     ("mirrored_posts", "root_cid", "TEXT NOT NULL DEFAULT ''"),
     ("mirrored_events", "cid", "TEXT NOT NULL DEFAULT ''"),
     ("user_rooms", "active_did", "TEXT"),
+    ("third_party_allowlist", "domain", "TEXT"),
 )
 
 # Tables whose matrix_user_id used to be UNIQUE, from when a Matrix user
@@ -831,13 +835,19 @@ class SqliteBridgeRepository:
 
     # -- third-party access -----------------------------------------------
 
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str) -> None:
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str, domain: str | None = None
+    ) -> None:
+        if tier == "banned":
+            domain = ""
         await self._run(
             lambda conn: conn.execute(
-                "INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at) VALUES (?, ?, ?, ?, ?) "
+                "INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at, domain) "
+                "VALUES (?, ?, ?, ?, ?, NULLIF(?, '')) "
                 "ON CONFLICT (rule_type, value) DO UPDATE SET tier = excluded.tier, granted_by = excluded.granted_by, "
-                "granted_at = excluded.granted_at",
-                (rule_type, value, tier, granted_by, now),
+                "granted_at = excluded.granted_at, "
+                "domain = CASE WHEN ? THEN third_party_allowlist.domain ELSE excluded.domain END",
+                (rule_type, value, tier, granted_by, now, domain or "", domain is None),
             )
         )
 
@@ -854,7 +864,8 @@ class SqliteBridgeRepository:
     async def list_third_party_allows(self) -> list[ThirdPartyAllow]:
         def query(conn: sqlite3.Connection) -> list[ThirdPartyAllow]:
             rows = conn.execute(
-                "SELECT rule_type, value, tier, granted_by, granted_at FROM third_party_allowlist ORDER BY rule_type, value"
+                "SELECT rule_type, value, tier, granted_by, granted_at, domain FROM third_party_allowlist "
+                "ORDER BY rule_type, value"
             ).fetchall()
             return [ThirdPartyAllow(*row) for row in rows]
 

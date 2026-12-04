@@ -485,9 +485,10 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
             "Bridge-wide maintenance and who may use the bridge, gated to a server admin.",
             [
                 (
-                    f"{p}allow mxid|homeserver <value>",
+                    f"{p}allow mxid|homeserver <value> [domain <domain>]",
                     "Let users of another homeserver use the bridge: one user (mxid) or everyone on a homeserver, "
-                    "with everything a local user can do. A homeserver asks for a confirm first.",
+                    "with everything a local user can do. A homeserver asks for a confirm first. With a domain (one "
+                    "of the bridge's), their new identities get handles there.",
                 ),
                 (
                     f"{p}disallow mxid|homeserver <value>",
