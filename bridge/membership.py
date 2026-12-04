@@ -17,6 +17,7 @@ from bridge.commands import bot_mxid, is_bot_user
 from bridge.domain_bots import forget_room, room_bot
 from bridge.follows import unfollow
 from bridge.notifications import NOTIFIED_EVENTS
+from bridge.posters import poster_room_account
 from bridge.spaces import (
     NOTIFICATIONS_ROOM_SPACE_ORDER,
     PROFILE_ROOM_SPACE_ORDER,
@@ -97,7 +98,8 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     """Returns True if this was someone knocking on a room the bridge
     manages, as in matrix-appservice-activitypub: a knock on any Remote
     User Room is let in (invited by the room's ghost), and a knock on a
-    local user's Profile Room only if it is that user's own. Letting
+    local user's Profile Room only if it is that user's own, or they may
+    post there (``bridge.posters``, from any server). Letting
     someone in never follows the account for them -- only ``follow`` does
     that. Knocks from other homeservers are left for someone inside to
     answer, unless ``bridge.accept_federated_knocks`` is on or the knocker
@@ -109,13 +111,20 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     config = request.app.state.config
     if not room_id or not knocker or is_bot_user(config, knocker):
         return False
+    repository = request.app.state.repository
+    if await poster_room_account(request.app, knocker, room_id) is not None:
+        # Someone allowed to post as the room's identity, from any server.
+        try:
+            await request.app.state.synapse.invite_user(room_id, knocker, as_user_id=bot_mxid(config))
+        except SynapseError:
+            logger.warning("Could not let %s into %s", knocker, room_id, exc_info=True)
+        return True
     if (
         knocker.split(":", 1)[-1] != config.synapse.server_name
         and not config.bridge.accept_federated_knocks
         and not await may_use_bridge(request.app, knocker)
     ):
         return False
-    repository = request.app.state.repository
     remote = await repository.get_remote_account_for_room(room_id)
     if remote is not None:
         inviter = remote.ghost_user_id

@@ -63,7 +63,7 @@ from bridge.spaces import add_room_to_space
 from bridge.repository import Account, RemoteAccount
 from bridge.room_widget import add_bridge_widget
 from bridge.synapse_client import SynapseError
-from bridge.third_party import is_third_party, resolve_third_party_tier
+from bridge.third_party import is_third_party, may_use_bridge, resolve_third_party_tier
 from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ BLOCK_COLLECTION = "app.bsky.graph.block"
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "unfollow|following|follow|unblock|block|backfill|banner|create|import|refresh|republish|repost|status|set|help|"
-    "unlink|link|replace|delete|widget|chat|dm|allowed|allow|disallow|id"
+    "unlink|link|replace|delete|widget|chat|dm|allowed|allow|disallow|posters|id"
 )
 
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
@@ -275,6 +275,11 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
             await grants.handle_disallow(request, argument=argument, **context)
         else:
             await notice(request, room_id, f'Not sure what you mean -- try "{prefix}help" to see what I can do.')
+    elif keyword == "posters":
+        # Imported here: bridge.posters builds on this module.
+        from bridge.posters import handle_posters
+
+        await handle_posters(request, argument=argument, **context)
     elif keyword == "status" and not lowered:
         await _handle_status(request, **context)
     elif keyword == "set":
@@ -339,6 +344,14 @@ async def _third_party_refused(request: Request, *, sender: str, room_id: str, k
         return False
     if keyword == "delete" and argument.lower().split()[:1] == ["profile"]:
         return False
+    if keyword == "posters" and argument.lower().split() in ([], ["list"]):
+        return False  # anyone in a Profile Room may see who may post there
+    if keyword in ("repost", "republish"):
+        # An allowed poster acts as the room's identity, not their own.
+        from bridge.posters import poster_room_account
+
+        if await poster_room_account(request.app, sender, room_id) is not None:
+            return False
     if not config.bridge.third_party_access:
         await notice(request, room_id, "Third-party access is currently disabled.")
         return True
@@ -388,6 +401,12 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                     "your Profile Rooms. With a number or handle, makes that one active.",
                 ),
                 (f"{p}status", "Show your handle, DID and Profile Room."),
+                (
+                    f"{p}posters [add|remove @user:example.org]",
+                    "Inside a Profile Room: list who besides its owner may post as its identity from the room. "
+                    "The owner (or a bridge admin) adds or removes one; their messages there then go out as "
+                    "that identity.",
+                ),
                 (
                     f"{p}set [setting] [on|off|default]",
                     f'Show or change your own preferences. "{p}set" lists them; "{p}set <setting>" explains one.',
@@ -1095,9 +1114,16 @@ async def _handle_repost(request: Request, *, sender: str, room_id: str, event: 
     from bridge.interactions import send_quote, send_repost
     from bridge.matrix_records import message_body
     from bridge.post_lookup import locate_post_by_event
+    from bridge.posters import poster_room_account
 
     app = request.app
-    account = await _require_account(request, sender=sender, room_id=room_id)
+    # An allowed poster in a Profile Room reposts as its identity.
+    account = await poster_room_account(app, sender, room_id)
+    if account is not None:
+        if not await may_use_bridge(app, account.matrix_user_id):
+            return  # its owner's access was taken away: parked
+    else:
+        account = await _require_account(request, sender=sender, room_id=room_id)
     if account is None:
         return
     content = event.get("content") or {}
@@ -1131,13 +1157,20 @@ async def _handle_republish(request: Request, *, sender: str, room_id: str, even
     is how an edit to one that people have interacted with shows."""
     # Imported here: bridge.edit_bridge itself builds on this module.
     from bridge.edit_bridge import republish
+    from bridge.posters import poster_may_change
 
     target_event = reply_target_event_id(event.get("content") or {})
-    # The identity the post is from, if it is one of theirs.
+    # The identity the post is from, if it is one of theirs, or one they
+    # may post as and the post came from their own message.
     repository = request.app.state.repository
     rows = await repository.get_records_for_event(target_event) if target_event else []
     account = await repository.get_account(rows[0].did) if rows else None
-    if account is None or account.matrix_user_id != sender:
+    if account is not None and account.matrix_user_id != sender:
+        if not await poster_may_change(request.app, account, sender, target_event):
+            account = None
+        elif not await may_use_bridge(request.app, account.matrix_user_id):
+            return  # its owner's access was taken away: parked
+    if account is None:
         account = await _require_account(request, sender=sender, room_id=room_id)
     if account is None:
         return

@@ -6,7 +6,9 @@
 - Redacting that message deletes everything made from it.
 - Changing the room's name, topic, avatar or banner updates the profile.
 
-Nobody else's messages in the room are ever published, and nothing here
+Messages from those the owner allowed to post there (``bridge.posters``)
+are published the same way, as the room's identity. Nobody else's
+messages in the room are ever published, and nothing here
 stores what was said: each record is written with a source pointing back
 at the Matrix event or room it came from (see ``bridge.matrix_records``).
 """
@@ -47,6 +49,7 @@ from bridge.media import VIDEO_MAX_BYTES, VIDEO_MIME_TYPE, animation_to_mp4, for
 from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import PostRef, find_linked_post, locate_post_by_event
+from bridge.posters import is_poster, poster_may_change
 from bridge.profile_sync import PINNED_EVENTS_STATE_TYPE, sync_profile_record
 from bridge.repository import Account, BlobRow, PublishedMedia
 from bridge.synapse_client import SynapseError
@@ -303,18 +306,22 @@ async def publish_event_as_posts(
 
 
 async def maybe_publish_profile_post(request: Request, event: dict) -> bool:
-    """Returns True if this was the owner's message in a Profile Room
-    (handled, whether or not it could be published)."""
+    """Returns True if this was the owner's message in a Profile Room, or
+    an allowed poster's (``bridge.posters``), handled whether or not it
+    could be published."""
     if event.get("type") != "m.room.message":
         return False
     room_id = event.get("room_id", "")
     event_id = event.get("event_id", "")
     repository = request.app.state.repository
     account = await repository.get_account_for_profile_room(room_id)
-    if account is None or event.get("sender") != account.matrix_user_id or not event_id:
+    if account is None or not event_id:
+        return False
+    sender = event.get("sender", "")
+    if sender != account.matrix_user_id and not await is_poster(repository, account, sender):
         return False
     if not await may_use_bridge(request.app, account.matrix_user_id):
-        return True  # a user of another homeserver whose access was taken away: parked
+        return True  # a user of another homeserver whose access was taken away: parked (with their posters)
     # Belt and braces: the command handler runs first and consumes these,
     # but a message meant for the bot must never go out as a post.
     content = event.get("content") or {}
@@ -378,6 +385,12 @@ async def maybe_handle_redaction(request: Request, event: dict) -> bool:
     # A repost can be undone by redacting either the reaction/command that
     # made it or the card it left in the Profile Room.
     card_of = await repository.get_value(f"{CARD_SOURCE_KEY}:{redacted_id}")
+    # An allowed poster deletes only what came from their own messages.
+    sender = event.get("sender", "")
+    room_account = await repository.get_account_for_profile_room(event.get("room_id", ""))
+    if room_account is not None and await is_poster(repository, room_account, sender):
+        if not await poster_may_change(request.app, room_account, sender, card_of or redacted_id):
+            return True
     card = await repository.get_value(f"{EVENT_CARD_KEY}:{card_of or redacted_id}")
     if card_of:
         redacted_id = card_of

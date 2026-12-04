@@ -78,10 +78,12 @@ from bridge.matrix_records import (
 )
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import find_linked_post
+from bridge.posters import is_poster
 from bridge.profile_posts import _build_embed, refresh_pin
 
 from bridge.repository import Account, RecordRow
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -106,8 +108,12 @@ async def maybe_publish_edit(request: Request, event: dict) -> bool:
     repository = request.app.state.repository
     room_id = event.get("room_id", "")
     account = await repository.get_account_for_profile_room(room_id)
-    if account is None or event.get("sender") != account.matrix_user_id:
+    sender = event.get("sender", "")
+    if account is None:
         return True  # not a Profile Room post's own edit -- leave it to bridge.interactions / the no-op guard
+    owner_edit = sender == account.matrix_user_id
+    if not owner_edit and not await is_poster(repository, account, sender):
+        return True  # neither the owner nor an allowed poster (bridge.posters)
 
     rows = await repository.get_records_for_event(target_event_id)
     if not rows:
@@ -121,6 +127,15 @@ async def maybe_publish_edit(request: Request, event: dict) -> bool:
         )
     except SynapseError:
         original = None
+    if not owner_edit:
+        # An allowed poster edits only their own messages, and only while
+        # the owner may use the bridge.
+        if original is None or original.get("sender") != sender:
+            return True
+        if not await may_use_bridge(request.app, account.matrix_user_id):
+            return True
+    elif original is not None and original.get("sender") not in (None, sender):
+        return True  # an edit of a poster's message: only its sender may edit it
     if original is not None and isinstance(original.get("origin_server_ts"), int):
         # Keep Bluesky's createdAt stable across an edit, same convention
         # as the content itself: only what the post SAYS changes.

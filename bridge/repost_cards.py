@@ -9,7 +9,8 @@ a preview image or video, and -- ideally -- the original's web address in
 ``external_url``.
 
 Such a card, from one of ``appservice.other_bot_users`` (or the owner),
-becomes:
+becomes the following; so does one made by, or on behalf of, someone the
+owner allowed to post as the room's identity (``bridge.posters``):
 
 - a native repost, if what it reposts is a Bluesky post -- one in Matrix,
   or one ``external_url`` links to on the web;
@@ -51,9 +52,11 @@ from bridge.msc4501 import PER_MESSAGE_PROFILE_FIELD
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import find_linked_post, locate_post_by_event
 from bridge.post_mirroring import REPOST_COLLECTION
+from bridge.posters import is_poster
 from bridge.profile_posts import _build_embed, original_link
 from bridge.repository import Account
 from bridge.synapse_client import SynapseError
+from bridge.third_party import may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -118,11 +121,19 @@ async def maybe_publish_repost_card(request: Request, event: dict) -> bool:
     account = await repository.get_account_for_profile_room(room_id)
     if account is None or not event_id:
         return False
-    if sender != account.matrix_user_id:
+    # The owner's cards, and those of anyone allowed to post as the room's
+    # identity (bridge.posters), which then go out as that identity.
+    reposter = sender
+    if sender != account.matrix_user_id and not await is_poster(repository, account, sender):
         if sender not in app.state.config.appservice.other_bot_users:
             return False  # this bridge's own cards, or anyone else's message
-        if (content.get(PER_MESSAGE_PROFILE_FIELD) or {}).get("id") != account.matrix_user_id:
+        reposter = (content.get(PER_MESSAGE_PROFILE_FIELD) or {}).get("id")
+        if reposter != account.matrix_user_id and not (
+            isinstance(reposter, str) and await is_poster(repository, account, reposter)
+        ):
             return True  # a card for someone else's repost
+    if reposter != account.matrix_user_id and not await may_use_bridge(app, account.matrix_user_id):
+        return True  # a poster's, while the owner's access is taken away: parked
     if await repository.get_records_for_event(event_id):
         return True  # a transaction Synapse delivered twice
     try:

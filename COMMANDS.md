@@ -22,6 +22,7 @@ Everything that happens without a command (posting, liking, replying, what shows
   - [`]create profile`](#create-profile-handle)
   - [`]id`](#id-numberhandle)
   - [`]status`](#status)
+  - [`]posters`](#posters-addremove-userexampleorg)
   - [`]set`](#set)
   - [`]import follows`](#import-follows-handleexamplecom)
   - [`]banner`](#banner-mxcservermediaid)
@@ -91,6 +92,18 @@ Whose handles are on which domain: users of a homeserver one of `bridge.addition
 **What it does:** Shows your handle, DID, Profile Room and bsky.app profile link: your active identity's, or inside one of your Profile Rooms, that room's.
 
 **Who can run it:** Any local user with an identity.
+
+---
+
+### `]posters [add|remove @user:example.org]`
+
+**Syntax:** Inside a Profile Room: `]posters` or `]posters list` to list; `]posters add @user:example.org` to allow one; `]posters remove @user:example.org` to remove one.
+
+**What it does:** Manages who besides its owner may post as the room's Bluesky identity from that room. An allowed poster's messages there are handled exactly as the owner's: posts, replies, quotes, reposts (🔁 or `]repost`), likes and media all go out as the room's identity, never as an identity of their own. They may edit, `]republish` or delete only what was made from their own messages; the owner may delete anything. Outside the room nothing changes for them. Adding someone invites them to the room if they aren't in it, and their knock on it is let in.
+
+**Who can run it:** Anyone in the room may list. Only the identity's owner or a bridge admin may add or remove. Posters may be on any homeserver, with or without access to the bridge of their own. The owner can't be added, nor a bot or bridged account.
+
+**Notes:** Removing someone takes effect at once; what they already published stays. If the owner's own access is taken away (see [`]disallow`](#disallow-mxidhomeserver-value)), their posters are parked with them. Deleting the identity drops its list.
 
 ---
 

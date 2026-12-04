@@ -12,7 +12,9 @@ Same triggers as matrix-appservice-activitypub:
 
 "A post" is any Matrix event that stands for one: a mirrored remote post
 in any room, or a local user's own post. The action is taken as whoever
-did it in Matrix, so they need an identity of their own.
+did it in Matrix, so they need an identity of their own, except that in a
+Profile Room someone its owner allowed to post there acts as the room's
+identity (see ``bridge.posters``).
 
 A repost or quote also leaves a card in the reposter's own Profile Room
 ("🔁 reposted X's post"), since that -- not the room the post happened to
@@ -38,7 +40,6 @@ from bridge.commands import (
     notice,
 )
 from bridge.follows import now_timestamp
-from bridge.identities import acting_account
 from bridge.matrix_records import post_text
 from bridge.msc4501 import (
     PER_MESSAGE_PROFILE_FIELD,
@@ -51,9 +52,9 @@ from bridge.msc4501 import (
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import PostRef, locate_post_by_event
 from bridge.post_mirroring import REPOST_COLLECTION, at_uri_to_url, matrix_event_link
+from bridge.posters import posting_account
 from bridge.previews import build_preview_media_content, fetch_post_preview, quote_block, user_display
 from bridge.profile_posts import CARD_SOURCE_KEY, EVENT_CARD_KEY, publish_event_as_posts
-from bridge.third_party import may_use_bridge
 from bridge.repository import Account
 from bridge.synapse_client import SynapseError
 
@@ -235,9 +236,9 @@ async def maybe_handle_reaction(request: Request, event: dict) -> bool:
     if target is None:
         return False  # a reaction to something that isn't a post
     repository = app.state.repository
-    if not await may_use_bridge(app, sender):
+    account, allowed = await posting_account(app, sender, room_id)
+    if not allowed:
         return True  # not a user of the bridge, or one whose access was taken away
-    account = await acting_account(app, sender, room_id)
     if account is None:
         p = config.appservice.command_prefix
         await notice(request, room_id, f'{sender}: you need a Bluesky identity to do that -- run "{p}create profile".')
@@ -296,9 +297,9 @@ async def maybe_publish_reply(request: Request, event: dict) -> bool:
     if target is None:
         return False
     repository = app.state.repository
-    if not await may_use_bridge(app, sender):
+    account, allowed = await posting_account(app, sender, room_id)
+    if not allowed:
         return True  # not a user of the bridge, or one whose access was taken away
-    account = await acting_account(app, sender, room_id)
     if account is None:
         p = config.appservice.command_prefix
         await notice(request, room_id, f'{sender}: you need a Bluesky identity to reply -- run "{p}create profile".')
