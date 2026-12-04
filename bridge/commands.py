@@ -41,6 +41,7 @@ from bridge.atproto.identity import (
 )
 from bridge.follows import FOLLOW_COLLECTION, follow, invite_to_room, now_timestamp, run_in_background, unfollow
 from bridge.handle_provisioning import HandleRejected
+from bridge.domain_bots import domain_bots
 from bridge.identities import acting_account, find_own, limit_problem
 from bridge.matrix_records import POST_COLLECTION
 from bridge.onboarding import ensure_user_rooms
@@ -84,9 +85,15 @@ def bot_mxid(config: Any) -> str:
     return f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
 
+def is_own_bot(config: Any, user_id: str) -> bool:
+    """Whether ``user_id`` is this bridge's bot or an additional domain's
+    bot (see ``bridge.domain_bots``)."""
+    return user_id == bot_mxid(config) or user_id in domain_bots(config)
+
+
 def is_bridge_user(config: Any, user_id: str) -> bool:
-    """Whether ``user_id`` is this bridge's bot or one of its ghosts."""
-    return user_id == bot_mxid(config) or user_id.startswith(f"@{config.appservice.user_prefix}")
+    """Whether ``user_id`` is one of this bridge's bots or one of its ghosts."""
+    return is_own_bot(config, user_id) or user_id.startswith(f"@{config.appservice.user_prefix}")
 
 
 def is_bot_user(config: Any, user_id: str) -> bool:
@@ -135,11 +142,12 @@ def _extract_prefixed_command(content: dict, config: Any) -> tuple[str, str] | N
 
 
 def _tags_bot(content: dict, config: Any) -> bool:
-    """A proper Matrix mention of the bot, or its bare MXID in the text
-    (some clients never send intentional mentions)."""
-    mxid = bot_mxid(config)
+    """A proper Matrix mention of the bot (or an additional domain's bot),
+    or its bare MXID in the text (some clients never send intentional
+    mentions)."""
     mentioned = (content.get("m.mentions") or {}).get("user_ids") or []
-    return mxid in mentioned or mxid in _first_line(content)
+    line = _first_line(content)
+    return any(mxid in mentioned or mxid in line for mxid in (bot_mxid(config), *domain_bots(config)))
 
 
 def message_for_other_bot(content: dict, config: Any) -> bool:
@@ -224,7 +232,9 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
     if parsed is None:
         # Tagged with no recognizable command: the help overview if that
         # was all they said, a pointer to it if they said something else.
-        residue = _first_line(content).replace(bot_mxid(config), "")
+        residue = _first_line(content)
+        for mxid in (bot_mxid(config), *domain_bots(config)):
+            residue = residue.replace(mxid, "")
         for name in (config.appservice.bot_display_name, config.appservice.bot_localpart):
             if name:
                 residue = residue.replace(name, "")

@@ -31,6 +31,7 @@ from bridge.atproto.xrpc import pds_error_handler, router as xrpc_router
 from bridge.bridge_settings import effective_config
 from bridge.config import BridgeConfig
 from bridge.commands import bot_mxid
+from bridge.domain_bots import domain_bots, load as load_domain_bots
 from bridge.handle_provisioning import audit_handle_claims
 from bridge.bridge_info import refresh_all_bridge_info
 from bridge.chat import chat_loop, ensure_all_declarations
@@ -85,41 +86,53 @@ async def _wait_for_synapse_ready(synapse: SynapseClient, base_url: str) -> None
 
 
 async def _ensure_bot_user(synapse: SynapseClient, config: BridgeConfig) -> None:
-    """Register the bot's Matrix account (a no-op once it exists) and apply
-    its configured profile."""
-    try:
-        await synapse.register_appservice_user(config.appservice.bot_localpart)
-    except SynapseError as exc:
-        if exc.errcode != "M_USER_IN_USE":
-            # Most likely the registration file isn't loaded by Synapse yet.
-            logger.error(
-                "Could not register the bot user @%s: %s. Is the AppService registration listed in "
-                "homeserver.yaml's app_service_config_files, and has Synapse been restarted since?",
-                config.appservice.bot_localpart,
-                exc,
-            )
-            return
-    await sync_bot_profile(synapse, config)
+    """Register the bot's Matrix account, and each additional domain bot's
+    with its own registration (a no-op once they exist), and apply their
+    configured profile."""
+    localpart = config.appservice.bot_localpart
+    registered = []
+    for server_name in (None, *(entry.matrix_server_name for entry in domain_bots(config).values())):
+        try:
+            if server_name:
+                await synapse.register_appservice_user(localpart, server_name=server_name)
+            else:
+                await synapse.register_appservice_user(localpart)
+        except SynapseError as exc:
+            if exc.errcode != "M_USER_IN_USE":
+                # Most likely the registration file isn't loaded by Synapse yet.
+                logger.error(
+                    "Could not register the bot user @%s:%s: %s. Is the AppService registration listed in "
+                    "homeserver.yaml's app_service_config_files, and has Synapse been restarted since?",
+                    localpart,
+                    server_name or config.synapse.server_name,
+                    exc,
+                )
+                continue
+        registered.append(f"@{localpart}:{server_name or config.synapse.server_name}")
+    await sync_bot_profile(synapse, config, only=registered)
 
 
-async def sync_bot_profile(synapse: SynapseClient, config: BridgeConfig) -> None:
-    """Apply the configured bot name and avatar, only where they differ:
-    every profile write makes Synapse rewrite the bot's membership in each
-    of its rooms. Also run when either setting changes (see
+async def sync_bot_profile(synapse: SynapseClient, config: BridgeConfig, *, only: list[str] | None = None) -> None:
+    """Apply the configured bot name and avatar to the bot and each
+    additional domain bot (or just those in ``only``), only where they
+    differ: every profile write makes Synapse rewrite the bot's membership
+    in each of its rooms. Also run when either setting changes (see
     ``bridge.bridge_settings``)."""
-    mxid = bot_mxid(config)
-    try:
-        profile = await synapse.get_profile(mxid)
-    except SynapseError:
-        profile = {}
-    try:
-        name, avatar = config.appservice.bot_display_name, config.appservice.bot_avatar_mxc
-        if name and profile.get("displayname") != name:
-            await synapse.set_display_name(mxid, name)
-        if avatar and profile.get("avatar_url") != avatar:
-            await synapse.set_avatar_url(mxid, avatar)
-    except SynapseError:
-        logger.warning("Could not update the bot's profile", exc_info=True)
+    for mxid in (bot_mxid(config), *domain_bots(config)):
+        if only is not None and mxid not in only:
+            continue
+        try:
+            profile = await synapse.get_profile(mxid)
+        except SynapseError:
+            profile = {}
+        try:
+            name, avatar = config.appservice.bot_display_name, config.appservice.bot_avatar_mxc
+            if name and profile.get("displayname") != name:
+                await synapse.set_display_name(mxid, name)
+            if avatar and profile.get("avatar_url") != avatar:
+                await synapse.set_avatar_url(mxid, avatar)
+        except SynapseError:
+            logger.warning("Could not update the profile of %s", mxid, exc_info=True)
 
 
 class PublicCors:
@@ -230,6 +243,7 @@ def create_app(
             config.synapse.base_url, as_token=config.appservice.as_token, admin_token=config.synapse.admin_token
         )
         await _wait_for_synapse_ready(app.state.synapse, config.synapse.base_url)
+        await load_domain_bots(app)
         await _ensure_bot_user(app.state.synapse, effective)
 
         app.state.firehose = Firehose(app.state.repository)

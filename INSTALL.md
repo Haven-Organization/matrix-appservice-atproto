@@ -227,6 +227,31 @@ Decide this before creating accounts. Changing `bridge.domain` later only affect
 
 With `bridge.additional_domains` (see [CONFIG.md](CONFIG.md#bridgeadditional_domains)), users of another homeserver get their handles on that homeserver's own domain (`@alice:example.com` gets `alice.example.com`), once a bridge admin lets them use the bridge (`]allow`). Each such domain needs steps 1 to 3 again: a `*.example.com` wildcard record and certificate, and an nginx wildcard block for it passing `/.well-known/atproto-did` and `/_bridge/handle-probe/` to the bridge with the `Host` header kept. The bridge answers nothing else on those hostnames. The additional domain's own `public_base_url` is a separate block, serving only the widget. At startup the bridge checks the wildcard routing of every domain and logs the result for each.
 
+#### A bot of its own on that domain
+
+If the homeserver serves the additional domain's `matrix_server_name` too, its users can talk to a bot on their own server name (`@bluesky:example.com`) instead of the primary one (`@bluesky:example.org`). That bot is a second appservice registration, sent to the same bridge: it joins rooms those users invite it to, answers their commands there, and creates their notifications room. Everything else stays with the primary bot.
+
+1. Generate two more tokens (`python3 -c 'import secrets; print(secrets.token_hex(32))'`, twice) and put them in that entry as `as_token` and `hs_token`.
+2. Write the second registration file, for example `appservice-registration-example-com.yaml`:
+
+   ```yaml
+   id: matrix-atproto-bridge-example-com
+   url: http://127.0.0.1:8091          # the same as the primary registration's url
+   as_token: "<that entry's as_token>"
+   hs_token: "<that entry's hs_token>"
+   sender_localpart: bluesky           # appservice.bot_localpart
+   rate_limited: false
+   namespaces:
+     users:
+       - exclusive: true
+         regex: '@bluesky:example\.com'
+     aliases: []
+     rooms: []
+   ```
+
+3. The primary registration's user regexes must be pinned to the primary server name, so they no longer match the new bot: `'@at_.*:example\.org'` and `'@bluesky:example\.org'`. Regenerate it with `python -m bridge.appservice` once the tokens are in config.yaml, which pins them.
+4. List the new file in `app_service_config_files` too, and tell the homeserver which of its server names the registration belongs to, with whatever key it uses to place a registration on one of its other server names (e.g. `synaxis_server_name: example.com`; a homeserver serving a single server name can't host this bot). Then restart the homeserver and the bridge.
+
 ## Things to know before going live
 
 - **Creating an account is public and permanent.** Each account gets a DID registered with the public PLC directory. `]delete profile` retires it for good, but the public record that it existed stays.

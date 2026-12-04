@@ -52,7 +52,7 @@ import logging
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import FastAPI, Request
 
-from bridge.commands import _first_line, bot_mxid, reply_target_event_id
+from bridge.commands import _first_line, bot_mxid, is_own_bot, reply_target_event_id
 from bridge.follows import run_in_background
 from bridge.matrix_records import MEDIA_MSGTYPES
 from bridge.synapse_client import SynapseError
@@ -347,7 +347,7 @@ async def maybe_handle_encrypted_media(request: Request, event: dict) -> bool:
     prompts, or another bridge's announcement of a decrypted copy."""
     app = request.app
     if event.get("type") == ANNOUNCE_TYPE:
-        if event.get("sender") in _bridges(app) and event.get("sender") != bot_mxid(app.state.config):
+        if event.get("sender") in _bridges(app) and not is_own_bot(app.state.config, event.get("sender", "")):
             run_in_background(app, handle_announce(app, event))
         return True
     target = _confirm_target(event)
@@ -367,7 +367,7 @@ async def maybe_handle_encrypted_media(request: Request, event: dict) -> bool:
         if _is_always(event) and isinstance(field, dict) and isinstance(field.get("prompt_for"), str):
             await _never_ask_again(app, room_id, field["prompt_for"], event.get("sender", ""))
         return True  # an answer to a sibling bridge's prompt: it acts on it, and it's never posted here
-    if (prompt or {}).get("sender") != bot or not isinstance(field, dict) or not isinstance(field.get("prompt_for"), str):
+    if not is_own_bot(app.state.config, (prompt or {}).get("sender", "")) or not isinstance(field, dict) or not isinstance(field.get("prompt_for"), str):
         return False  # not one of this bridge's prompts (a Danger Zone warning, say)
     run_in_background(app, _confirmed(app, room_id, field["prompt_for"], event.get("sender", ""), always=_is_always(event)))
     return True
@@ -531,7 +531,8 @@ async def _sent_after_sibling(app: FastAPI, room_id: str, post_id: str) -> None:
     as it does at the bridge that made the copy."""
     bot = bot_mxid(app.state.config)
     prompt = next((e for e in await _related(app, room_id, post_id)
-                   if e.get("sender") != bot and e.get("type") == "m.room.message" and _is_prompt(e, post_id)), None)
+                   if not is_own_bot(app.state.config, e.get("sender", ""))
+                   and e.get("type") == "m.room.message" and _is_prompt(e, post_id)), None)
     if prompt is None:
         return
     content = {

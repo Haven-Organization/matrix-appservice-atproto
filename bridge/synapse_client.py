@@ -4,6 +4,11 @@ Every interaction this bridge has with Matrix goes through this client,
 authenticated with the AppService's ``as_token`` and acting as the bot (or,
 later, a ghost) via ``user_id=`` impersonation. It is a thin, typed
 wrapper: it knows nothing about ATProto or Profile Rooms.
+
+An additional domain's bot (see ``bridge.domain_bots``) has a registration
+and ``as_token`` of its own: a request acting as it uses that token, and in
+a room that bot is in for the bridge, whatever is done there as the
+primary bot is done as that bot instead (``set_room_bot``).
 """
 
 from __future__ import annotations
@@ -45,6 +50,38 @@ class SynapseClient:
         self._client = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout)
         # Fetched once and cached -- see _is_pre_v12_default.
         self._default_room_version: str | None = None
+        # Additional domains' bots: their as_tokens by MXID, and the rooms
+        # each one stands in for the primary bot in (see set_room_bot).
+        self._primary_bot = ""
+        self._bot_tokens: dict[str, str] = {}
+        self._room_bots: dict[str, str] = {}
+
+    def set_domain_bots(self, primary_bot: str, tokens: dict[str, str]) -> None:
+        """``tokens``: each additional domain bot's ``as_token``, by MXID."""
+        self._primary_bot = primary_bot
+        self._bot_tokens = dict(tokens)
+
+    def set_room_bot(self, room_id: str, bot: str | None) -> None:
+        """In ``room_id``, act as ``bot`` whenever asked to act as the
+        primary bot (``None``: as the primary bot again)."""
+        if bot:
+            self._room_bots[room_id] = bot
+        else:
+            self._room_bots.pop(room_id, None)
+
+    def room_bot(self, room_id: str) -> str | None:
+        """The additional domain bot acting for the primary bot in ``room_id``."""
+        return self._room_bots.get(room_id)
+
+    def acting_user(self, as_user_id: str | None, room_id: str | None = None) -> str | None:
+        """Who a request asked to act as ``as_user_id`` in ``room_id``
+        really acts as."""
+        if room_id and as_user_id and as_user_id == self._primary_bot:
+            return self._room_bots.get(room_id, as_user_id)
+        return as_user_id
+
+    def _token_for(self, user_id: str | None) -> str:
+        return self._bot_tokens.get(user_id or "", self._as_token)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -58,8 +95,15 @@ class SynapseClient:
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         as_user_id: str | None = None,
+        room_id: str | None = None,
+        token_of: str | None = None,
     ) -> Any:
-        headers = {"Authorization": f"Bearer {self._as_token}"} if authenticated else {}
+        """``room_id``: the room the request is about, if any (see
+        ``acting_user``). ``token_of``: authenticate with that user's
+        registration although not acting as them."""
+        as_user_id = self.acting_user(as_user_id, room_id)
+        token = self._token_for(token_of or as_user_id)
+        headers = {"Authorization": f"Bearer {token}"} if authenticated else {}
         request_params = dict(params or {})
         if as_user_id:
             request_params["user_id"] = as_user_id
@@ -92,12 +136,15 @@ class SynapseClient:
         except ValueError:
             return True
 
-    async def register_appservice_user(self, localpart: str) -> str:
-        """Provision a user in the AppService's namespace. Returns the full MXID."""
+    async def register_appservice_user(self, localpart: str, *, server_name: str | None = None) -> str:
+        """Provision a user in the AppService's namespace. Returns the full
+        MXID. ``server_name``: an additional domain bot's, registered with
+        that bot's own registration."""
         body = await self._request(
             "POST",
             "/_matrix/client/v3/register",
             json_body={"type": "m.login.application_service", "username": localpart},
+            token_of=f"@{localpart}:{server_name}" if server_name else None,
         )
         return body["user_id"]
 
@@ -207,10 +254,15 @@ class SynapseClient:
         body: dict[str, Any] = {"user_id": user_id}
         if is_direct:
             body["is_direct"] = True
-        await self._request("POST", f"/_matrix/client/v3/rooms/{room_id}/invite", json_body=body, as_user_id=as_user_id)
+        await self._request(
+            "POST", f"/_matrix/client/v3/rooms/{room_id}/invite", json_body=body, as_user_id=as_user_id, room_id=room_id
+        )
 
     async def join_room(self, room_id: str, *, as_user_id: str) -> None:
-        await self._request("POST", f"/_matrix/client/v3/join/{room_id}", as_user_id=as_user_id)
+        await self._request("POST", f"/_matrix/client/v3/join/{room_id}", as_user_id=as_user_id, room_id=room_id)
+
+    async def leave_room(self, room_id: str, *, as_user_id: str) -> None:
+        await self._request("POST", f"/_matrix/client/v3/rooms/{room_id}/leave", as_user_id=as_user_id, room_id=room_id)
 
     async def get_account_data(self, user_id: str, event_type: str) -> dict[str, Any] | None:
         """``user_id``'s global account data of ``event_type``, or ``None``
@@ -233,7 +285,9 @@ class SynapseClient:
         )
 
     async def get_joined_members(self, room_id: str, *, as_user_id: str) -> list[str]:
-        result = await self._request("GET", f"/_matrix/client/v3/rooms/{room_id}/joined_members", as_user_id=as_user_id)
+        result = await self._request(
+            "GET", f"/_matrix/client/v3/rooms/{room_id}/joined_members", as_user_id=as_user_id, room_id=room_id
+        )
         return list(result.get("joined", {}).keys())
 
     async def send_message_event(
@@ -258,7 +312,7 @@ class SynapseClient:
             f"/_matrix/client/v3/rooms/{room_id}/send/{quote(event_type, safe='')}/{uuid.uuid4().hex}",
             json_body=content,
             params={"ts": ts} if ts is not None else None,
-            as_user_id=as_user_id,
+            as_user_id=as_user_id, room_id=room_id,
         )
         return result["event_id"]
 
@@ -289,14 +343,16 @@ class SynapseClient:
             "PUT",
             f"/_matrix/client/v3/rooms/{room_id}/redact/{event_id}/{uuid.uuid4().hex}",
             json_body={},
-            as_user_id=as_user_id,
+            as_user_id=as_user_id, room_id=room_id,
         )
 
     async def kick_user(self, room_id: str, user_id: str, *, as_user_id: str, reason: str | None = None) -> None:
         body: dict[str, Any] = {"user_id": user_id}
         if reason:
             body["reason"] = reason
-        await self._request("POST", f"/_matrix/client/v3/rooms/{room_id}/kick", json_body=body, as_user_id=as_user_id)
+        await self._request(
+            "POST", f"/_matrix/client/v3/rooms/{room_id}/kick", json_body=body, as_user_id=as_user_id, room_id=room_id
+        )
 
     async def send_state_event(
         self, room_id: str, event_type: str, content: dict[str, Any], *, as_user_id: str, state_key: str = ""
@@ -305,7 +361,7 @@ class SynapseClient:
             "PUT",
             f"/_matrix/client/v3/rooms/{room_id}/state/{event_type}/{quote(state_key, safe='')}",
             json_body=content,
-            as_user_id=as_user_id,
+            as_user_id=as_user_id, room_id=room_id,
         )
 
     async def resolve_room_alias(self, alias: str) -> str:
@@ -322,7 +378,7 @@ class SynapseClient:
             return await self._request(
                 "GET",
                 f"/_matrix/client/v3/rooms/{room_id}/state/{event_type}/{quote(state_key, safe='')}",
-                as_user_id=as_user_id,
+                as_user_id=as_user_id, room_id=room_id,
             )
         except SynapseError as exc:
             if exc.status_code == 404:
@@ -331,7 +387,8 @@ class SynapseClient:
 
     async def get_full_state(self, room_id: str, *, as_user_id: str) -> list[dict[str, Any]]:
         """Every current state event of a room."""
-        return await self._request("GET", f"/_matrix/client/v3/rooms/{room_id}/state", as_user_id=as_user_id) or []
+        path = f"/_matrix/client/v3/rooms/{room_id}/state"
+        return await self._request("GET", path, as_user_id=as_user_id, room_id=room_id) or []
 
     async def get_event(self, room_id: str, event_id: str, *, as_user_id: str) -> dict[str, Any] | None:
         """A single event, or ``None`` if it doesn't exist (or isn't
@@ -339,7 +396,7 @@ class SynapseClient:
         from events rely on "missing" and "couldn't ask" staying distinct."""
         try:
             return await self._request(
-                "GET", f"/_matrix/client/v3/rooms/{room_id}/event/{event_id}", as_user_id=as_user_id
+                "GET", f"/_matrix/client/v3/rooms/{room_id}/event/{event_id}", as_user_id=as_user_id, room_id=room_id
             )
         except SynapseError as exc:
             if exc.status_code == 404:
@@ -356,7 +413,7 @@ class SynapseClient:
             "GET",
             f"/_matrix/client/v1/rooms/{room_id}/relations/{quote(event_id, safe='')}/{quote(rel_type, safe='')}",
             params={"limit": str(limit)},
-            as_user_id=as_user_id,
+            as_user_id=as_user_id, room_id=room_id,
         )
         chunk = (result or {}).get("chunk")
         return chunk if isinstance(chunk, list) else []
@@ -365,7 +422,7 @@ class SynapseClient:
         """Upload to the homeserver's media repository. Returns the ``mxc://`` URI."""
         response = await self._client.post(
             "/_matrix/media/v3/upload",
-            headers={"Authorization": f"Bearer {self._as_token}", "Content-Type": content_type},
+            headers={"Authorization": f"Bearer {self._token_for(as_user_id)}", "Content-Type": content_type},
             params={"filename": filename, "user_id": as_user_id},
             content=data,
         )
@@ -406,7 +463,11 @@ class SynapseClient:
         ``predecessor`` link."""
         try:
             result = await self._request(
-                "GET", f"/_matrix/client/v3/rooms/{room_id}/messages", params={"dir": "b", "limit": 1}, as_user_id=as_user_id
+                "GET",
+                f"/_matrix/client/v3/rooms/{room_id}/messages",
+                params={"dir": "b", "limit": 1},
+                as_user_id=as_user_id,
+                room_id=room_id,
             )
         except SynapseError:
             return None

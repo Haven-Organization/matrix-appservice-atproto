@@ -14,6 +14,7 @@ import logging
 from fastapi import Request
 
 from bridge.commands import bot_mxid, is_bot_user
+from bridge.domain_bots import forget_room, room_bot
 from bridge.follows import unfollow
 from bridge.notifications import NOTIFIED_EVENTS
 from bridge.spaces import (
@@ -175,6 +176,11 @@ async def maybe_handle_leave(request: Request, event: dict) -> bool:
         return False
     user = event.get("state_key", "")
     config = request.app.state.config
+    room_id = event.get("room_id", "")
+    if user and room_bot(request.app, room_id) == user:
+        # An additional domain's bot left (or was removed from) its room.
+        await forget_room(request.app, room_id)
+        return True
     if not user or is_bot_user(config, user):
         return False
     app = request.app

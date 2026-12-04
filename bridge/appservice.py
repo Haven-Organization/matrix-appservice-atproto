@@ -13,6 +13,7 @@ Usage::
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,11 +21,16 @@ from typing import Any
 import yaml
 
 from bridge.config import BridgeConfig, load_config
+from bridge.domain_bots import domain_bots
 
 
 def build_registration(config: BridgeConfig) -> dict[str, Any]:
     """Build the registration document as a plain dict (ready to dump as YAML)."""
     as_section = config.appservice
+    # With an additional domain's bot (its own registration, see
+    # bridge.domain_bots) this one's users must be pinned to this server
+    # name, or they would take in that bot too.
+    pinned = f":{re.escape(config.synapse.server_name)}" if domain_bots(config) else ""
     return {
         "id": as_section.id,
         "url": config.bridge.resolved_internal_base_url(),
@@ -33,12 +39,13 @@ def build_registration(config: BridgeConfig) -> dict[str, Any]:
         "sender_localpart": as_section.bot_localpart,
         "rate_limited": False,
         "namespaces": {
-            # No ":server" suffix on either regex: Synapse matches these as
-            # an unanchored prefix against the full MXID, and including the
-            # domain has been seen to stop it pushing any events at all.
+            # No ":server" suffix on either regex unless pinned (above):
+            # Synapse matches these as an unanchored prefix against the full
+            # MXID, and including the domain has been seen to stop it
+            # pushing any events at all.
             "users": [
-                {"exclusive": True, "regex": f"@{as_section.user_prefix}.*"},
-                {"exclusive": True, "regex": f"@{as_section.bot_localpart}"},
+                {"exclusive": True, "regex": f"@{as_section.user_prefix}.*{pinned}"},
+                {"exclusive": True, "regex": f"@{as_section.bot_localpart}{pinned}"},
             ],
             "aliases": [],
             "rooms": [],

@@ -32,7 +32,8 @@ from bridge.admins import is_admin
 from bridge.atproto.identity import IdentityError, RemoteIdentity, resolve_account, resolve_did
 from bridge.chat import ensure_chat_room, ensure_declaration
 from bridge.bridge_info import PROTOCOL_ID
-from bridge.commands import _first_line, bot_mxid, is_bot_user, notice, reply_target_event_id
+from bridge.domain_bots import domain_bot_for_user, record_room
+from bridge.commands import _first_line, bot_mxid, is_bot_user, is_own_bot, notice, reply_target_event_id
 from bridge.follows import invite_to_room
 from bridge.handle_provisioning import HandleRejected
 from bridge.identities import acting_account
@@ -106,7 +107,7 @@ async def maybe_handle_confirmation(request: Request, event: dict) -> bool:
     except SynapseError:
         return False
     pending = ((warning or {}).get("content") or {}).get(CONFIRM_FIELD)
-    if (warning or {}).get("sender") != bot or not isinstance(pending, dict):
+    if not is_own_bot(config, (warning or {}).get("sender", "")) or not isinstance(pending, dict):
         return False
     if pending.get("user") != sender:
         return True
@@ -532,8 +533,11 @@ async def _execute_replace_room(request: Request, *, sender: str, room_id: str, 
         else:  # notifications
             owner = await repository.get_notifications_room_owner(old_room_id)
             assert owner is not None
+            # Made by an additional domain's bot for that domain's users,
+            # as a new one would be (see bridge.notifications).
+            creator = domain_bot_for_user(config, owner) or bot
             new_room_id = await synapse.create_room(
-                as_user_id=bot,
+                as_user_id=creator,
                 name=config.bridge.notifications_room_name,
                 invite=[owner],
                 is_direct=True,
@@ -541,6 +545,8 @@ async def _execute_replace_room(request: Request, *, sender: str, room_id: str, 
                 avatar_mxc=config.bridge.notifications_room_avatar_mxc or config.appservice.bot_avatar_mxc,
                 predecessor=predecessor,
             )
+            if creator != bot:
+                await record_room(app, new_room_id, creator)
             await repository.set_notifications_room(owner, new_room_id)
             await add_bridge_widget(app, new_room_id)
             await remove_room_from_space(app, owner, old_room_id)

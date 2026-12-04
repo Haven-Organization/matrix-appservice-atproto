@@ -3,7 +3,9 @@
 This is the homeserver -> bridge half of the AS API: Synapse PUTs batches
 of Matrix room events here whenever something happens in a room the bot is
 a member of, authenticating itself with the shared ``hs_token`` from the
-registration file.
+registration file (or that of an additional domain bot's registration,
+see ``bridge.domain_bots``: a room both bots are in has its events sent
+once for each, and they are handled once).
 
 It authenticates, skips events it has already handled (Synapse resends a
 transaction on timeout/error; remembered by event ID, persisted, so safe
@@ -43,6 +45,7 @@ from bridge.chat import (
 from bridge.repost_cards import maybe_publish_repost_card
 from bridge.commands import bot_mxid, is_bot_user, maybe_handle_command, notice
 from bridge.danger import maybe_handle_confirmation
+from bridge.domain_bots import domain_bot_for_user, domain_bots, forget_room, hs_tokens, record_room, room_bot
 from bridge.edit_bridge import maybe_publish_edit
 from bridge.encrypted_media import done_handling as encrypted_media_done
 from bridge.encrypted_media import handling as encrypted_media_handling
@@ -60,22 +63,33 @@ router = APIRouter()
 
 _EMPTY_JSON_RESPONSE_KWARGS = {"status_code": 200, "content": "{}", "media_type": "application/json"}
 
+# Events being handled right now. The same event can come in two
+# transactions at once (one per registration): it is only marked processed
+# once handled, so the second must not start on it meanwhile.
+_in_flight: set[str] = set()
+
 
 def _check_hs_token(request: Request, authorization: str | None, access_token: str | None) -> None:
     """Verify the request is from our homeserver. Synapse presents hs_token
-    as a Bearer header, or (older versions) an ``access_token`` query parameter."""
-    expected = request.app.state.config.appservice.hs_token
+    as a Bearer header, or (older versions) an ``access_token`` query
+    parameter: the primary registration's, or an additional domain bot's."""
+    config = request.app.state.config
     presented = ""
     if authorization and authorization.lower().startswith("bearer "):
         presented = authorization[len("bearer ") :]
     elif access_token:
         presented = access_token
-    if not presented or not hmac.compare_digest(presented.encode(), expected.encode()):
+    # Every token is compared, so the time taken says nothing about which matched.
+    matched = False
+    for expected in (config.appservice.hs_token, *hs_tokens(config)):
+        matched |= hmac.compare_digest(presented.encode(), expected.encode())
+    if not presented or not matched:
         raise HTTPException(status_code=403, detail="Invalid or missing hs_token")
 
 
 async def maybe_accept_invite(request: Request, event: dict) -> bool:
-    """Returns True if this was an invite to the bot (joined, if possible).
+    """Returns True if this was an invite to the bot, or to an additional
+    domain's bot (joined, if possible).
 
     Without this the bot is invited into rooms but never joins them -- and
     Synapse only pushes events for rooms where one of the bridge's users is
@@ -86,19 +100,31 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
     content = event.get("content") or {}
     config = request.app.state.config
     bot = bot_mxid(config)
-    if content.get("membership") != "invite" or event.get("state_key") != bot:
+    invited = event.get("state_key")
+    if content.get("membership") != "invite" or (invited != bot and invited not in domain_bots(config)):
         return False
     room_id = event.get("room_id", "")
     inviter = event.get("sender", "")
     synapse = request.app.state.synapse
-    try:
-        await synapse.join_room(room_id, as_user_id=bot)
-    except SynapseError:
-        logger.warning("Could not join %s on invite from %s", room_id, inviter, exc_info=True)
-        return True
+    if invited != bot:
+        if not await _join_as_domain_bot(request, room_id, invited, inviter):
+            return True
+    else:
+        if room_bot(request.app, room_id):
+            # The primary bot is in it from now on, and acts as itself.
+            await forget_room(request.app, room_id)
+        try:
+            await synapse.join_room(room_id, as_user_id=bot)
+        except SynapseError:
+            logger.warning("Could not join %s on invite from %s", room_id, inviter, exc_info=True)
+            return True
 
     # A real local person, not a ghost inviting the bot into a chat room.
     is_local = not is_bot_user(config, inviter) and await may_use_bridge(request.app, inviter)
+    if invited != bot and domain_bot_for_user(config, inviter) != invited:
+        # An additional domain's bot is there for that domain's users only;
+        # anyone else gets what someone who may not use the bridge gets.
+        is_local = False
     try:
         encrypted = await synapse.get_room_state(room_id, "m.room.encryption", as_user_id=bot) is not None
     except SynapseError:
@@ -117,6 +143,32 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
         await notice(
             request, room_id, f'Hi! Say "{prefix}help" to see what I can do, or "{prefix}create profile" to get started.'
         )
+    return True
+
+
+async def _join_as_domain_bot(request: Request, room_id: str, domain_bot: str, inviter: str) -> bool:
+    """Join ``room_id`` as ``domain_bot`` and make it the bot there,
+    unless the primary bot is in it already (a room the bridge manages,
+    say): then it leaves again, and the primary bot stays the one that
+    answers. True if it is the bot there now."""
+    synapse = request.app.state.synapse
+    try:
+        await synapse.join_room(room_id, as_user_id=domain_bot)
+    except SynapseError:
+        logger.warning("Could not join %s as %s on invite from %s", room_id, domain_bot, inviter, exc_info=True)
+        return False
+    primary = bot_mxid(request.app.state.config)
+    try:
+        members = await synapse.get_joined_members(room_id, as_user_id=domain_bot)
+    except SynapseError:
+        members = []
+    if primary in members:
+        try:
+            await synapse.leave_room(room_id, as_user_id=domain_bot)
+        except SynapseError:
+            logger.info("Could not leave %s as %s", room_id, domain_bot, exc_info=True)
+        return False
+    await record_room(request.app, room_id, domain_bot)
     return True
 
 
@@ -190,18 +242,29 @@ async def _handle_transaction(
         # transactions from 1 again after a restart, so a repeated txnId can
         # carry new events. A resent transaction also gets the events that
         # weren't handled before the bridge stopped.
+        # The same event also comes once per registration whose users are
+        # in the room (the primary one and an additional domain bot's):
+        # whichever transaction gets to it first handles it.
         event_id = event.get("event_id")
-        if event_id and await repository.has_processed_event(event_id):
-            logger.debug("Ignoring already-processed event %s in transaction %s", event_id, txn_id)
+        if event_id in _in_flight:
+            logger.debug("Ignoring event %s in transaction %s: being handled already", event_id, txn_id)
             continue
-        try:
-            await handle_event(request, event)
-        except Exception:
-            logger.exception(
-                "Error handling event %s (%s) in %s", event_id, event.get("type"), event.get("room_id")
-            )
         if event_id:
-            await repository.mark_event_processed(event_id)
+            _in_flight.add(event_id)
+        try:
+            if event_id and await repository.has_processed_event(event_id):
+                logger.debug("Ignoring already-processed event %s in transaction %s", event_id, txn_id)
+                continue
+            try:
+                await handle_event(request, event)
+            except Exception:
+                logger.exception(
+                    "Error handling event %s (%s) in %s", event_id, event.get("type"), event.get("room_id")
+                )
+            if event_id:
+                await repository.mark_event_processed(event_id)
+        finally:
+            _in_flight.discard(event_id)
 
     return Response(**_EMPTY_JSON_RESPONSE_KWARGS)
 

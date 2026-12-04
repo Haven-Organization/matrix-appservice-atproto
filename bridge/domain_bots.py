@@ -1,0 +1,99 @@
+"""Additional domains' own bots.
+
+An entry of ``bridge.additional_domains`` with ``as_token`` and
+``hs_token`` has a second appservice registration on the homeserver, whose
+only user is the bot's localpart on that entry's ``matrix_server_name``
+(``@bluesky:example.com``). That bot is who the users of that server name
+talk to: the room they invite it to, and the bot DM (notifications room)
+the bridge makes for them, are its rooms. Everything else (Profile Rooms,
+ghosts, spaces, mirroring) stays with the primary bot.
+
+The rooms a domain bot is in for the bridge are kept in ``bridge_state``
+(``domain_bot_room:<room ID>`` -> the bot's MXID) and handed to the
+Synapse client (``SynapseClient.set_room_bot``), which then does whatever
+is done there as the primary bot as that bot instead, so the code acting
+as the primary bot needs no change.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import FastAPI
+
+from bridge.additional_domains import AdditionalDomain
+
+logger = logging.getLogger(__name__)
+
+ROOM_KEY_PREFIX = "domain_bot_room:"
+
+
+def domain_bot_mxid(config: Any, entry: AdditionalDomain) -> str:
+    return f"@{config.appservice.bot_localpart}:{entry.matrix_server_name}"
+
+
+def domain_bots(config: Any) -> dict[str, AdditionalDomain]:
+    """Each additional domain that has a bot, by the bot's MXID."""
+    entries = getattr(getattr(config, "bridge", None), "additional_domains", ()) or ()
+    return {domain_bot_mxid(config, entry): entry for entry in entries if entry.has_bot}
+
+
+def is_domain_bot(config: Any, user_id: str) -> bool:
+    return user_id in domain_bots(config)
+
+
+def domain_bot_for_user(config: Any, user_id: str) -> str | None:
+    """The bot of the additional domain whose users ``user_id`` is one of,
+    if that domain has one."""
+    server = user_id.split(":", 1)[1].lower() if ":" in user_id else ""
+    for bot, entry in domain_bots(config).items():
+        if entry.matrix_server_name == server:
+            return bot
+    return None
+
+
+def hs_tokens(config: Any) -> list[str]:
+    """The hs_tokens of the domain bots' registrations."""
+    return [entry.hs_token for entry in domain_bots(config).values()]
+
+
+def _client_hook(app: FastAPI, name: str):
+    # A stand-in homeserver client (tests) may not know about domain bots.
+    return getattr(app.state.synapse, name, None)
+
+
+async def load(app: FastAPI) -> None:
+    """Give the Synapse client the domain bots' tokens and rooms."""
+    config = app.state.config
+    set_bots = _client_hook(app, "set_domain_bots")
+    if set_bots is None:
+        return
+    primary = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    bots = domain_bots(config)
+    set_bots(primary, {bot: entry.as_token for bot, entry in bots.items()})
+    for key, bot in (await app.state.repository.list_values(ROOM_KEY_PREFIX)).items():
+        if bot in bots:
+            app.state.synapse.set_room_bot(key[len(ROOM_KEY_PREFIX):], bot)
+
+
+def room_bot(app: FastAPI, room_id: str) -> str | None:
+    """The domain bot acting for the primary bot in ``room_id``, if any."""
+    get = _client_hook(app, "room_bot")
+    return get(room_id) if get is not None else None
+
+
+async def record_room(app: FastAPI, room_id: str, bot: str) -> None:
+    """``bot`` is in ``room_id`` for the bridge: act as it there."""
+    await app.state.repository.set_value(ROOM_KEY_PREFIX + room_id, bot)
+    set_room = _client_hook(app, "set_room_bot")
+    if set_room is not None:
+        set_room(room_id, bot)
+
+
+async def forget_room(app: FastAPI, room_id: str) -> None:
+    """The primary bot acts in ``room_id`` again."""
+    await app.state.repository.delete_value(ROOM_KEY_PREFIX + room_id)
+    set_room = _client_hook(app, "set_room_bot")
+    if set_room is not None:
+        set_room(room_id, None)

@@ -32,6 +32,11 @@ bridge:
   #   - domain: example.com
   #     public_base_url: https://pds.example.com
   #     matrix_server_name: example.com
+  #     # Optional: the tokens of a second registration for this domain's own
+  #     # bot (@<bot_localpart>:<matrix_server_name>), which then talks to
+  #     # that server's users. See INSTALL.md, "Handles on more domains".
+  #     as_token: "as_replace_me_too"
+  #     hs_token: "hs_replace_me_too"
 
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1

@@ -169,10 +169,15 @@ A list of more domains this bridge serves, each at its own address (`public_base
 
 Users of that homeserver get their handles on that domain (`@alice:example.com` gets `alice.example.com`), once they may use the bridge: unless `matrix_server_name` is `synapse.server_name`, they are users of another homeserver and need a grant ([`]allow`](COMMANDS.md#allow-mxidhomeserver-value)). As for `bridge.domain`, that takes a wildcard DNS record and TLS certificate for `*.<domain>` routed to this bridge with the `Host` header kept. Those handle hostnames answer only handle resolution (`/.well-known/atproto-did`) and the bridge's routing check; everything else there answers 404. The same reserved names apply on every domain, and the labels the bridge's own addresses occupy are kept on each. Every account's PDS address stays `bridge.public_base_url`. The additional domain's own address serves only the widget (`/widget` and `/widget/...`), and every other path there answers 404.
 
+An entry may also have a bot of its own: `as_token` and `hs_token` (both or neither) are the tokens of a second appservice registration whose only user is `@<appservice.bot_localpart>:<matrix_server_name>` (`@bluesky:example.com`). That bot is then who the users of that server name talk to: it joins a room one of them invites it to and answers commands there, and it creates their notifications room (the bot DM). Everything else stays with the primary bot: Profile Rooms, ghosts, spaces and mirroring. The primary registration's user regexes must then be pinned to `synapse.server_name` (`python -m bridge.appservice` does that when any entry has a bot). [INSTALL.md](INSTALL.md#handles-on-more-domains) has an example registration.
+
 ```yaml
   additional_domains:
     - domain: example.com
       public_base_url: https://pds.example.com
+      # Optional, its own bot (see above):
+      as_token: "as_replace_me_too"
+      hs_token: "hs_replace_me_too"
 ```
 
 ### Chat rooms
