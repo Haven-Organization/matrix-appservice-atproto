@@ -108,7 +108,8 @@ def test_sign_ins_are_limited_per_homeserver(monkeypatch):
 def test_what_an_outsider_may_ask_for():
     req = request("/widget/api/context")
     wo.check(req, "@u:them.example")
-    for path in ("/widget/api/browse/timeline", "/widget/api/follow", "/widget/api/known/posts", "/widget/api/my_avatar"):
+    wo.check(request("/widget/api/my_avatar"), "@u:them.example")  # their own picture, for the profile preview
+    for path in ("/widget/api/browse/timeline", "/widget/api/follow", "/widget/api/known/posts"):
         with pytest.raises(HTTPException):
             wo.check(request(path), "@u:them.example")
     with pytest.raises(HTTPException):
