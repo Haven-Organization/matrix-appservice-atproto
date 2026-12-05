@@ -902,22 +902,24 @@ PAGE = Page(build_page(r"""<!doctype html>
   // -- full-page profile (your own, or any account) ----------------------------------
 
   function renderProfilePostFeed(page, actor) {
-    const feed = el("div", { class: "feed" });
+    const feed = el("div", { class: "feed" }, [el("div", { class: "spinner", role: "status", "aria-label": "Loading posts" })]);
     const sentinel = el("div");
     page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
-    let cursor = "", loading = false, done = false, failure = null;
+    let cursor = "", loading = false, done = false, failure = null, first = true;
     function loadMorePosts(retry) {
       if (loading || done || (failure && !retry)) return;
       loading = true;
       if (failure) { failure.remove(); failure = null; }
       loadPage(() => loadProfilePosts(actor, cursor))
         .then((data) => {
+          if (first) { feed.innerHTML = ""; first = false; }
           if (!data.posts.length && !cursor) feed.appendChild(el("div", { class: "muted", text: "No posts yet." }));
           data.posts.forEach((post) => feed.appendChild(renderLiveCard(post)));
           cursor = data.cursor || "";
           done = !cursor;
         })
         .catch((e) => {
+          if (first) { feed.innerHTML = ""; first = false; }
           failure = loadFailed(e, () => loadMorePosts(true));
           feed.appendChild(failure);
         })
