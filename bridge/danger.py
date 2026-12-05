@@ -112,7 +112,7 @@ async def maybe_handle_confirmation(request: Request, event: dict) -> bool:
     config = request.app.state.config
     bot = bot_mxid(config)
     try:
-        warning = await request.app.state.synapse.get_event(room_id, target, as_user_id=bot)
+        warning = await request.app.state.synapse.get_event(room_id, target, as_user_id=bot, decrypt=True)
     except SynapseError:
         return False
     pending = ((warning or {}).get("content") or {}).get(CONFIRM_FIELD)

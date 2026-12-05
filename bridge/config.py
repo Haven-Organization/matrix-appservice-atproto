@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import yaml
 
@@ -29,6 +30,20 @@ DEFAULT_JETSTREAM_URLS = (
 
 class ConfigError(Exception):
     """Raised when ``config.yaml`` is missing required fields or malformed."""
+
+
+@dataclass(frozen=True)
+class EncryptionSection:
+    """The bot's end-to-end encryption (``bridge.e2ee``): lets it read and
+    answer commands in encrypted rooms. Off by default; needs the Postgres
+    backend and the homeserver setup described in INSTALL.md."""
+
+    enabled: bool = False
+    # Encrypts the bot's keys in the database and derives its cross-signing
+    # keys. Never change it once set. Never shown anywhere.
+    pickle_key: str | None = field(default=None, repr=False)
+    # Name of the bot's device, as other users see it.
+    device_display_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +179,8 @@ class BridgeSection:
     # in the database over what this file says. Always read from this file;
     # false ignores every stored change (without deleting it).
     allow_db_setting_overrides: bool = True
+    # The bot's end-to-end encryption, see EncryptionSection.
+    encryption: EncryptionSection = field(default_factory=EncryptionSection)
 
     def resolved_internal_base_url(self) -> str:
         return self.internal_base_url or f"http://{self.listen_host}:{self.listen_port}"
@@ -244,6 +261,33 @@ class PostgresSection:
         if self.password:
             parts["password"] = self.password
         return " ".join(f"{key}={quoted(value)}" for key, value in parts.items())
+
+    def url_dsn(self) -> str:
+        """The same database as a ``postgresql://`` URL, the form asyncpg
+        takes (the bot's encryption store, ``bridge.e2ee``)."""
+        if self.dsn and self.dsn.startswith(("postgres://", "postgresql://")):
+            return self.dsn
+        if self.dsn:
+            # A libpq keyword/value string: psycopg2 already parses those.
+            from psycopg2.extensions import parse_dsn
+
+            parts = parse_dsn(self.dsn)
+        else:
+            parts = {"host": self.host, "port": self.port, "dbname": self.database, "user": self.user}
+            if self.password:
+                parts["password"] = self.password
+        user = quote(str(parts.get("user") or ""), safe="")
+        if parts.get("password"):
+            user += ":" + quote(str(parts["password"]), safe="")
+        host = str(parts.get("host") or "localhost")
+        port = f":{parts['port']}" if parts.get("port") else ""
+        query = ""
+        if host.startswith("/"):
+            # A Unix socket directory goes in the query instead, with its port.
+            query = "?host=" + quote(host, safe="") + (f"&port={parts['port']}" if port else "")
+            host = port = ""
+        dbname = quote(str(parts.get("dbname") or ""), safe="")
+        return f"postgresql://{user + '@' if user else ''}{host}{port}/{dbname}{query}"
 
 
 @dataclass(frozen=True)
@@ -395,6 +439,23 @@ def _additional_domains(bridge_raw: dict[str, Any], primary_domain: str, primary
         raise ConfigError(str(exc)) from exc
 
 
+def _encryption_section(bridge_raw: dict[str, Any]) -> EncryptionSection:
+    raw = bridge_raw.get("encryption") or {}
+    if not isinstance(raw, dict):
+        raise ConfigError("bridge.encryption must be a mapping (enabled, pickle_key, device_display_name).")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"bridge.encryption.enabled must be true or false, got {enabled!r}")
+    pickle_key = raw.get("pickle_key") or None
+    if enabled and not pickle_key:
+        raise ConfigError("bridge.encryption.pickle_key is required when bridge.encryption.enabled is true.")
+    return EncryptionSection(
+        enabled=enabled,
+        pickle_key=str(pickle_key) if pickle_key else None,
+        device_display_name=raw.get("device_display_name") or None,
+    )
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     """Load and validate ``config.yaml``.
 
@@ -479,6 +540,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         additional_domains=_additional_domains(bridge_raw, bridge_raw.get("domain") or "", _require(bridge_raw, "public_base_url", "bridge")),
         allow_db_setting_overrides=bool(bridge_raw.get("allow_db_setting_overrides", True)),
+        encryption=_encryption_section(bridge_raw),
     )
 
     synapse_section = SynapseSection(
@@ -534,6 +596,11 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     storage_section = StorageSection(
         backend=backend, data_dir=storage_raw.get("data_dir", "./data"), postgres=postgres_section
     )
+    if bridge_section.encryption.enabled and backend != "postgresql":
+        raise ConfigError(
+            "bridge.encryption needs the Postgres storage backend (storage.backend: postgresql); "
+            "turn encryption off or switch backends."
+        )
 
     handles_raw = raw.get("handles", {}) or {}
     handles_section = HandlesSection(

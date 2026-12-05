@@ -26,6 +26,11 @@ like or repost reaction, or a reply, to a post (see
 Room (see ``bridge.repost_cards``); and publishing the owner's message in a Profile
 Room (see ``bridge.profile_posts``). The first handler to claim an event ends its
 processing.
+
+With the bot's encryption on (``bridge.encryption``, see ``bridge.e2ee``),
+each transaction's room keys and device updates go to it first, and an
+encrypted message it can decrypt only goes to the "confirm" and command
+handlers: nothing from an encrypted room is ever published.
 """
 
 from __future__ import annotations
@@ -127,12 +132,16 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
         # anyone else gets what someone who may not use the bridge gets.
         is_local = False
     try:
-        encrypted = await synapse.get_room_state(room_id, "m.room.encryption", as_user_id=bot) is not None
+        # With bot encryption on (bridge.e2ee), an encrypted room works fine
+        # for the primary bot; an additional domain's bot has no device.
+        encrypted = not (invited == bot and getattr(request.app.state, "e2ee", None) is not None) and (
+            await synapse.get_room_state(room_id, "m.room.encryption", as_user_id=bot) is not None
+        )
     except SynapseError:
         encrypted = False
     if encrypted:
-        # The bridge has no end-to-end encryption support, and clients
-        # commonly create direct chats encrypted by default.
+        # Without bot encryption the bridge can't read an encrypted room,
+        # and clients commonly create direct chats encrypted by default.
         await notice(
             request,
             room_id,
@@ -231,6 +240,39 @@ async def _handle_event(request: Request, event: dict[str, Any]) -> None:
     await maybe_publish_profile_post(request, event)
 
 
+async def _dispatch_decrypted_event(request: Request, event: dict[str, Any]) -> None:
+    """A message the bot decrypted (``bridge.e2ee``, when
+    ``bridge.encryption`` is on). Only what's addressed to the bot runs:
+    "confirm" replies to its own warnings, then commands. Nothing from an
+    encrypted room is ever published, so chats, reactions, replies, posts,
+    redactions and encrypted-file confirmations are skipped."""
+    for handler in (maybe_handle_confirmation, maybe_handle_command):
+        if await handler(request, event):
+            return
+
+
+async def dispatch_late_decrypted(app: Any, event: dict[str, Any]) -> None:
+    """``bridge.e2ee``'s ``on_late_decrypt``: an encrypted event whose room
+    key only arrived in a later transaction. Already marked processed (as
+    the encrypted event it arrived as), so it runs once, here."""
+    from starlette.requests import Request as StarletteRequest
+
+    request = StarletteRequest({"type": "http", "app": app, "method": "PUT", "path": "/", "headers": []})
+    try:
+        await _dispatch_decrypted_event(request, event)
+    except Exception:
+        logger.exception("Error handling late-decrypted event %s in %s", event.get("event_id"), event.get("room_id"))
+
+
+async def _maybe_decrypt(request: Request, event: dict[str, Any]) -> dict[str, Any] | None:
+    """``event`` decrypted when the bot's encryption is on and it's an
+    encrypted message from someone else in a room the bot is in."""
+    e2ee = getattr(request.app.state, "e2ee", None)
+    if e2ee is None or event.get("type") != "m.room.encrypted" or event.get("sender") == e2ee.bot_mxid:
+        return None
+    return await e2ee.decrypt(event)
+
+
 async def _handle_transaction(
     request: Request, txn_id: str, authorization: str | None, access_token: str | None
 ) -> Response:
@@ -241,6 +283,12 @@ async def _handle_transaction(
         body: dict[str, Any] = await request.json()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Malformed transaction body: {exc}") from exc
+
+    e2ee = getattr(request.app.state, "e2ee", None)
+    if e2ee is not None:
+        # Room keys and device updates first, so this transaction's own
+        # encrypted events can already be decrypted below.
+        await e2ee.handle_transaction(body)
 
     for event in body.get("events", []):
         # Deduplicated by event, not by txnId: Synapse on SQLite numbers its
@@ -261,7 +309,11 @@ async def _handle_transaction(
                 logger.debug("Ignoring already-processed event %s in transaction %s", event_id, txn_id)
                 continue
             try:
-                await handle_event(request, event)
+                decrypted = await _maybe_decrypt(request, event) if e2ee is not None else None
+                if decrypted is not None:
+                    await _dispatch_decrypted_event(request, decrypted)
+                else:
+                    await handle_event(request, event)
             except Exception:
                 logger.exception(
                     "Error handling event %s (%s) in %s", event_id, event.get("type"), event.get("room_id")

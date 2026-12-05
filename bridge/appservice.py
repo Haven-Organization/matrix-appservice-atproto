@@ -31,7 +31,7 @@ def build_registration(config: BridgeConfig) -> dict[str, Any]:
     # bridge.domain_bots) this one's users must be pinned to this server
     # name, or they would take in that bot too.
     pinned = f":{re.escape(config.synapse.server_name)}" if domain_bots(config) else ""
-    return {
+    registration: dict[str, Any] = {
         "id": as_section.id,
         "url": config.bridge.resolved_internal_base_url(),
         "as_token": as_section.as_token,
@@ -51,6 +51,16 @@ def build_registration(config: BridgeConfig) -> dict[str, Any]:
             "rooms": [],
         },
     }
+    if config.bridge.encryption.enabled:
+        # Bot encryption (bridge.e2ee): to-device events and device lists in
+        # transactions (MSC2409, MSC3202), and a device without login (MSC4190).
+        registration.update({
+            "receive_ephemeral": True,
+            "de.sorunome.msc2409.push_ephemeral": True,
+            "org.matrix.msc3202": True,
+            "io.element.msc4190": True,
+        })
+    return registration
 
 
 def write_registration(config: BridgeConfig, output_path: str | Path) -> Path:

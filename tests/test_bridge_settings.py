@@ -58,8 +58,11 @@ def test_every_config_field_is_registered(tmp_path):
     config = make_config(tmp_path)
     keys = {definition.key for definition in known_settings()}
     for section in ("bridge", "synapse", "appservice", "handles", "atproto", "logging", "encrypted_media"):
-        for name in vars(getattr(config, section)):
-            assert f"{section}.{name}" in keys, f"{section}.{name} is not registered"
+        for name, value in vars(getattr(config, section)).items():
+            # A nested section (bridge.encryption) is registered field by field.
+            names = [f"{name}.{sub}" for sub in vars(value)] if dataclasses.is_dataclass(value) else [name]
+            for dotted in names:
+                assert f"{section}.{dotted}" in keys, f"{section}.{dotted} is not registered"
     for definition in known_settings():
         value_of(config, definition)  # every registered path resolves
 

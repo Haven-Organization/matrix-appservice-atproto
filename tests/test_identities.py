@@ -317,7 +317,7 @@ class FakeSynapse:
         self.sent.append((room_id, content))
         return f"$event{len(self.sent)}"
 
-    async def get_event(self, room_id, event_id, *, as_user_id):
+    async def get_event(self, room_id, event_id, *, as_user_id, decrypt=False):
         number = int(event_id.removeprefix("$event"))
         return {"sender": "@bluesky:example.org", "content": self.sent[number - 1][1]}
 

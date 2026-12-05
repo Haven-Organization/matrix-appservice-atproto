@@ -12,6 +12,7 @@ Setting the bridge up, natively or in Docker. Because every user's handle is its
 - [5. Register the AppService with your homeserver](#5-register-the-appservice-with-your-homeserver)
 - [6. Run the bridge](#6-run-the-bridge)
 - [7. Verify](#7-verify)
+- [Bot encryption](#bot-encryption)
 - [Handles](#handles)
   - [Handles under their own subdomain](#handles-under-their-own-subdomain)
   - [Handles on more domains](#handles-on-more-domains)
@@ -192,6 +193,40 @@ curl 'https://bsky.network/xrpc/com.atproto.sync.getHostStatus?hostname=pds.exam
 # Bluesky resolves the handle to the same DID
 curl 'https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=alice.example.org'
 ```
+
+## Bot encryption
+
+Optional, off by default. With it on, the bot reads and answers commands in encrypted rooms and DMs, and posts encrypted into encrypted rooms it serves (see [CONFIG.md](CONFIG.md#bridgeencryption)). It needs:
+
+1. The Postgres storage backend (`storage.backend: postgresql`).
+2. The encryption libraries, in the bridge's virtualenv: `.venv/bin/pip install -r requirements-e2ee.txt` (mautrix with python-olm). The Docker image doesn't include them.
+3. Homeserver support for to-device events and device lists in appservice transactions (MSC2409, MSC3202) and for appservice-created devices (MSC4190). On Synapse, in `homeserver.yaml`:
+
+   ```yaml
+   experimental_features:
+     msc3202_transaction_extensions: true
+     msc2409_to_device_messages_enabled: true
+   ```
+
+4. The bridge's settings in `config.yaml`:
+
+   ```yaml
+   bridge:
+     encryption:
+       enabled: true
+       pickle_key: "<a long random string, never changed afterwards>"
+   ```
+
+5. These keys in the registration file. Regenerating it as in [step 5](#5-register-the-appservice-with-your-homeserver) adds them once encryption is enabled, or add them by hand:
+
+   ```yaml
+   receive_ephemeral: true
+   de.sorunome.msc2409.push_ephemeral: true
+   org.matrix.msc3202: true
+   io.element.msc4190: true
+   ```
+
+Restart the homeserver, then the bridge. On its first start the bridge creates the bot's device, uploads its keys and cross-signs it; the device is reused on every later start.
 
 ## Handles
 

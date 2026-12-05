@@ -216,6 +216,42 @@ async def _wildcard_self_check(prober: HandleRoutingProber, domains: list[str]) 
             )
 
 
+async def _start_e2ee(app: FastAPI, config: BridgeConfig):
+    """The bot's encryption (``bridge.e2ee``) when ``bridge.encryption`` is
+    on, else None. Imported only then, so mautrix is never loaded without
+    it. If it can't start, the bridge runs on without it."""
+    settings = config.bridge.encryption
+    if not settings.enabled:
+        return None
+    from bridge.appservice_routes import dispatch_late_decrypted
+    from bridge.e2ee import E2EE
+
+    e2ee = None
+    try:
+        e2ee = E2EE(
+            homeserver_url=config.synapse.base_url,
+            as_token=config.appservice.as_token,
+            bot_mxid=bot_mxid(config),
+            server_name=config.synapse.server_name,
+            database_dsn=config.storage.postgres.url_dsn(),
+            pickle_key=settings.pickle_key or "",
+            device_display_name=settings.device_display_name or app.state.config.appservice.bot_display_name,
+            ghost_user_prefix=f"@{config.appservice.user_prefix}",
+        )
+        await e2ee.start()
+    except Exception:
+        logger.error("Bot encryption could not start; running without it", exc_info=True)
+        if e2ee is not None:
+            try:
+                await e2ee.stop()
+            except Exception:
+                pass
+        return None
+    e2ee.on_late_decrypt = lambda event: dispatch_late_decrypted(app, event)
+    app.state.synapse.e2ee = e2ee
+    return e2ee
+
+
 def create_app(
     config: BridgeConfig, *, repository: BridgeRepository | None = None, synapse: SynapseClient | None = None
 ) -> FastAPI:
@@ -254,6 +290,7 @@ def create_app(
         await _wait_for_synapse_ready(app.state.synapse, config.synapse.base_url)
         await load_domain_bots(app)
         await _ensure_bot_user(app.state.synapse, effective)
+        app.state.e2ee = await _start_e2ee(app, config)
 
         app.state.firehose = Firehose(app.state.repository)
         app.state.record_sources = RecordSources()
@@ -317,6 +354,8 @@ def create_app(
                         await task
                     except asyncio.CancelledError:
                         pass
+            if app.state.e2ee is not None:
+                await app.state.e2ee.stop()
             await app.state.http_client.aclose()
             await app.state.service_client.aclose()
             await app.state.synapse.aclose()

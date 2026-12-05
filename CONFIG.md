@@ -22,6 +22,7 @@ Bridge admins can also change most settings without a restart from the room widg
   - [Room access](#room-access)
   - [Chat rooms](#chat-rooms)
   - [MSC4501 and related proposals](#msc4501-and-related-proposals)
+  - [Bot encryption](#bot-encryption)
 - [`synapse`](#synapse)
 - [`storage`](#storage)
   - [Moving from SQLite to Postgres](#moving-from-sqlite-to-postgres)
