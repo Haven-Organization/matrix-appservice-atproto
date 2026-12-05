@@ -52,6 +52,7 @@ from bridge.encrypted_media import handling as encrypted_media_handling
 from bridge.encrypted_media import maybe_handle_encrypted_media
 from bridge.encrypted_media import resolve as resolve_encrypted_media
 from bridge.interactions import maybe_handle_reaction, maybe_publish_reply
+from bridge.global_profile_sync import maybe_grant_sibling_power, maybe_handle_owner_profile_change
 from bridge.membership import maybe_handle_join, maybe_handle_knock, maybe_handle_leave
 from bridge.profile_posts import maybe_handle_profile_room_state, maybe_handle_redaction, maybe_publish_profile_post
 from bridge.synapse_client import SynapseError
@@ -198,6 +199,10 @@ async def _handle_event(request: Request, event: dict[str, Any]) -> None:
     if await maybe_handle_join(request, event):
         return
     if await maybe_handle_leave(request, event):
+        return
+    if await maybe_handle_owner_profile_change(request.app, event):
+        return
+    if await maybe_grant_sibling_power(request.app, event):
         return
     if await maybe_handle_chat_redaction(request, event):
         return

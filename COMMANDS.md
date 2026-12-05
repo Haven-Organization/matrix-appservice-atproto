@@ -26,6 +26,7 @@ Everything that happens without a command (posting, liking, replying, what shows
   - [`]set`](#set)
   - [`]import follows`](#import-follows-handleexamplecom)
   - [`]banner`](#banner-mxcservermediaid)
+  - [`]sync profile`](#sync-profile-onoff)
 - [General](#general)
   - [`]help` / `]help <section>`](#help--help-section)
   - [`]follow`](#follow-handleexamplecom)
@@ -146,6 +147,18 @@ The widget's Settings > Notifications tab has a toggle for each of the notificat
 **Who can run it:** Requires an identity. Works from any room the bot is in; it always applies to your own profile.
 
 **Notes:** The image is re-encoded if it is over 1 MB or carries metadata (see [FEATURES.md](FEATURES.md#what-happens-without-a-command)).
+
+---
+
+### `]sync profile [on|off]`
+
+**Syntax:** `]sync profile` to see whether it is on; `]sync profile on` or `]sync profile off`.
+
+**What it does:** Profile sync makes the Profile Room's name, avatar and banner follow its owner's global Matrix profile: display name, avatar and banner (the MSC4133 profile field `chat.commet.profile_banner`). Turning it on applies the global profile at once; after that a change is picked up when the owner's name or avatar changes in the room (a per-room nickname alone changes nothing) and by a check every `bridge.profile_sync_interval_minutes`, which also catches banner changes. A removed global avatar or banner removes the room's. The bio (the room's topic) is never synced. Turning it off leaves the room as it is. The widget's Create Profile turns it on with its "Sync name, avatar and banner" box.
+
+**Who can run it:** Inside a Profile Room, its owner or a bridge admin.
+
+**Notes:** The bot only sets what the owner could set in the room themselves, and says what it can't set for lack of power. In a Profile Room shared with matrix-appservice-activitypub and matrix-appservice-nostr, each bridge with sync on waits its own few seconds (0, 15 and 30, this bridge 15) and sends only what still differs, so one change is applied once. See [Profile sync](FEATURES.md#profile-sync).
 
 ---
 
@@ -436,7 +449,7 @@ The commands below directly manipulate the binding between a Matrix room and a B
 
 The room widget is a small web page served by the bridge (`/widget` under `bridge.public_base_url`) that widget-capable clients such as Element show in a room. It never trusts what its own address says about who you are: it asks your client for a Matrix OpenID token, which your homeserver vouches for, and it only acts in a room you choose if you are joined to it. Each button runs the same handler the command does, with the same checks, and shows its answer.
 
-It covers `create profile` (with a handle too, from New identity), `id` (the identity at the bottom of the sidebar, and Your identities on Profile), `allow`, `disallow` and `allowed` (Admin > Access), `follow`, `unfollow`, `block`, `unblock`, `chat`, `import <url>`, `import follows` (from a handle, or a file handed over directly), `backfill` (including the admin-only custom count), `banner` (an image handed over directly), `link profile`, `unlink profile`, `replace room` and `delete profile`. It also shows a list of who you follow, each with an Unfollow button. Its Settings > Notifications tab has a toggle for each notification preference (`set`). Importing a post from the widget's Home page answers on the page itself rather than with a notice in the room, and so do profile edits, preference toggles and Room recovery.
+It covers `create profile` (with a handle too, from New identity, and with an existing room of yours as the Profile Room, see [Profile sync](FEATURES.md#profile-sync)), `id` (the identity at the bottom of the sidebar, and Your identities on Profile), `allow`, `disallow` and `allowed` (Admin > Access), `follow`, `unfollow`, `block`, `unblock`, `chat`, `import <url>`, `import follows` (from a handle, or a file handed over directly), `backfill` (including the admin-only custom count), `banner` (an image handed over directly), `link profile`, `unlink profile`, `replace room` and `delete profile`. It also shows a list of who you follow, each with an Unfollow button. Its Settings > Notifications tab has a toggle for each notification preference (`set`). Importing a post from the widget's Home page answers on the page itself rather than with a notice in the room, and so do profile edits, preference toggles and Room recovery.
 
 For `link profile`, `unlink profile` and `replace room` the page asks "are you sure?" itself and then acts straight away, as matrix-appservice-activitypub's does. `delete profile` is the exception: it can never be undone, since the DID is retired for good, so the button only posts the usual warning in the room, and you confirm it there by replying "confirm".
 

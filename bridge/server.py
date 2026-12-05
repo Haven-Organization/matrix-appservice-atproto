@@ -32,6 +32,7 @@ from bridge.bridge_settings import effective_config
 from bridge.config import BridgeConfig
 from bridge.commands import bot_mxid
 from bridge.domain_bots import domain_bots, load as load_domain_bots
+from bridge.global_profile_sync import profile_sync_loop
 from bridge.handle_provisioning import audit_handle_claims
 from bridge.bridge_info import refresh_all_bridge_info
 from bridge.chat import chat_loop, ensure_all_declarations
@@ -301,9 +302,10 @@ def create_app(
         chat_task = asyncio.create_task(chat_loop(app))
         declarations_task = asyncio.create_task(ensure_all_declarations(app))
         room_settings_task = asyncio.create_task(_startup_room_passes(app))
+        profile_sync_task = asyncio.create_task(profile_sync_loop(app))
         tasks = (
             self_check_task, relay_task, jetstream_task, notifications_task, catch_up_task, bridge_info_task,
-            chat_task, declarations_task, room_settings_task,
+            chat_task, declarations_task, room_settings_task, profile_sync_task,
         )
         try:
             yield

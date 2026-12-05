@@ -149,6 +149,10 @@ class BridgeSection:
     # How many Bluesky identities one Matrix user may have (]create profile
     # <id>). Bridge admins are never held to it.
     max_identities_per_user: int = 5
+    # How often, in minutes, Profile Rooms with profile sync on are checked
+    # against their owner's global Matrix profile (which also catches banner
+    # changes). 0 turns the check off.
+    profile_sync_interval_minutes: int = 20
     # More domains this bridge serves, each for one homeserver's users
     # (bridge.additional_domains, see bridge.additional_domains).
     additional_domains: tuple[AdditionalDomain, ...] = ()
@@ -464,6 +468,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
         third_party_access=bool(bridge_raw.get("third_party_access", True)),
         max_identities_per_user=int(bridge_raw.get("max_identities_per_user", 5)),
+        profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         additional_domains=_additional_domains(bridge_raw, bridge_raw.get("domain") or "", _require(bridge_raw, "public_base_url", "bridge")),
         allow_db_setting_overrides=bool(bridge_raw.get("allow_db_setting_overrides", True)),
     )

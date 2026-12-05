@@ -58,6 +58,10 @@ bridge:
   # repost or quote record an MSC4501 client posts with it goes out alone.
   # repost_reaction_grace_seconds: 3
 
+  # How often Profile Rooms with profile sync on are checked against their
+  # owner's global Matrix profile (minutes, 0 is off).
+  # profile_sync_interval_minutes: 20
+
 synapse:
   # Client-Server API base URL of your homeserver, as reachable from the
   # bridge process.

@@ -32,7 +32,16 @@ def _bot(app: FastAPI) -> str:
 
 async def mark_profile_owner(app: FastAPI, room_id: str, matrix_user_id: str) -> None:
     """MSC4501: record whose profile the room is. Best-effort -- in a room
-    the bot didn't create it may lack the power to."""
+    the bot didn't create it may lack the power to. Not sent again when
+    the room already says so (a room adopted as it is)."""
+    try:
+        current = await app.state.synapse.get_room_state(
+            room_id, SOCIAL_PROFILE_USER_ID_STATE_TYPE, as_user_id=_bot(app)
+        )
+    except SynapseError:
+        current = None
+    if (current or {}).get("user_id") == matrix_user_id:
+        return
     try:
         await app.state.synapse.send_state_event(
             room_id, SOCIAL_PROFILE_USER_ID_STATE_TYPE, {"user_id": matrix_user_id}, as_user_id=_bot(app)

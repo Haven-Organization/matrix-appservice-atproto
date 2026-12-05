@@ -637,7 +637,11 @@ def test_the_default_profile_is_described(env, monkeypatch):
         return {"displayname": "Alice A", "avatar_url": "mxc://example.org/pic"}
 
     monkeypatch.setattr(env.synapse, "get_profile", get_profile, raising=False)
-    assert profile() == {"access": "eligible", "handle": "@alice.example.org", "problem": None, "custom": True, "display_name": "Alice A"}
+    assert profile() == {
+        "access": "eligible", "handle": "@alice.example.org", "problem": None, "custom": True, "display_name": "Alice A",
+        "matrix": {"display_name": "Alice A", "avatar_mxc": "mxc://example.org/pic", "banner_mxc": None},
+        "link_bot": "@bluesky:example.org", "sibling_bots": [], "create_v2": True,
+    }
     monkeypatch.setattr(env.app.state.handle_policy, "check", lambda label: SimpleNamespace(message="Reserved."))
     assert profile()["problem"] == "Reserved."
     add_account(env)

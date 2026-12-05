@@ -73,7 +73,7 @@ BLOCK_COLLECTION = "app.bsky.graph.block"
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "unfollow|following|follow|unblock|block|backfill|banner|create|import|refresh|republish|repost|status|set|help|"
-    "unlink|link|replace|delete|widget|chat|dm|allowed|allow|disallow|posters|id"
+    "unlink|link|replace|delete|widget|chat|dm|allowed|allow|disallow|posters|id|sync"
 )
 
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
@@ -324,6 +324,11 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
             await danger.handle_replace_chat(request, argument=argument.split(None, 1)[1] if len(words) > 1 else "", **context)
         else:
             await notice(request, room_id, f'Not sure what you mean -- try "{prefix}help" to see what I can do.')
+    elif keyword == "sync" and words[:1] == ["profile"] and len(words) <= 2:
+        # Imported here: bridge.new_profile builds on this module.
+        from bridge.new_profile import handle_sync_profile
+
+        await handle_sync_profile(request, argument=" ".join(words[1:]), **context)
     elif keyword == "refresh":
         await _handle_refresh(request, argument=argument, **context)
     elif keyword == "widget" and not lowered:
@@ -421,6 +426,11 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                     f"{p}banner mxc://server/mediaid",
                     'Set your profile\'s banner image from already-uploaded Matrix media, or reply to an image '
                     f'with just "{p}banner". "{p}banner remove" clears it.',
+                ),
+                (
+                    f"{p}sync profile [on|off]",
+                    "Inside a Profile Room: whether its name, avatar and banner follow its owner's global Matrix "
+                    "profile. Bare, shows which. The owner or a bridge admin turns it on or off.",
                 ),
             ],
         ),

@@ -63,6 +63,8 @@ from bridge.commands import (
 )
 from bridge import grants
 from bridge.follows import invite_to_room, run_in_background
+from bridge.global_profile_sync import GLOBAL_BANNER_FIELD, global_profile, sibling_bots
+from bridge import new_profile as new_profile_flow
 from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space, replace_user_space
@@ -258,9 +260,23 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
         handle = policy.handle_for_label(label)
     else:
         handle = f"{label_for_localpart(localpart)}.{server}"
+    matrix = None
+    if local:
+        try:
+            matrix = await global_profile(app, user)
+        except SynapseError:
+            matrix = {"display_name": None, "avatar_mxc": None, "banner_mxc": None}
     return {
         "access": "eligible" if local else "none", "handle": f"@{handle}", "problem": problem, "custom": local,
-        "display_name": (await _display_name(request, user) if local else None) or localpart,
+        "display_name": (matrix or {}).get("display_name") or localpart,
+        # The combined Create Profile (bridge.new_profile): the global
+        # profile it starts from, and the bot to invite into a room to adopt.
+        "matrix": matrix,
+        "link_bot": new_profile_flow.link_bot(app.state.config),
+        # Other bridges' bots (appservice.other_bot_users) this bridge
+        # trusts to raise its power level in a shared Profile Room.
+        "sibling_bots": sibling_bots(app.state.config),
+        "create_v2": True,
     }
 
 
@@ -564,6 +580,72 @@ async def widget_create_profile(request: Request) -> JSONResponse:
     await _dispatch(request, "", _handle_create_profile, argument=custom_id.strip())
     created = len(await repository.list_accounts_for_user(user)) > before
     return JSONResponse({"ok": True, "created": created})
+
+
+@router.post("/widget/api/new_profile")
+async def widget_new_profile(request: Request) -> JSONResponse:
+    """The combined Create Profile (see ``bridge.new_profile``): the
+    identity and its Profile Room, new or adopted, in one call, or with
+    ``dry_run`` only the checks. Refusals the user can fix answer 200 with
+    ``ok`` false."""
+    body = await _json(request)
+    try:
+        wanted = new_profile_flow.parse(body)
+    except new_profile_flow.BadRequest as exc:
+        raise HTTPException(400, str(exc)) from exc
+    user = _session_user(request)
+    try:
+        answer = await new_profile_flow.new_profile(request, user, wanted)
+    except SynapseError as exc:
+        logger.warning("Create Profile for %s failed: %s", user, exc, exc_info=True)
+        raise HTTPException(502, "The homeserver refused that. Try again.") from exc
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/widget/api/profile_sync_now")
+async def widget_profile_sync_now(request: Request) -> JSONResponse:
+    """Re-apply the stored profile values (and with sync on the global
+    profile) to the caller's Profile Room now: after the page raised the
+    bot's power, or to retry. ``room_id`` may name another of their
+    identities' Profile Rooms."""
+    body = await _json(request)
+    user = _session_user(request)
+    answer = await new_profile_flow.profile_sync_now(request.app, user, body.get("room_id") or "")
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+
+_UPLOAD_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+@router.post("/widget/api/upload_image")
+async def widget_upload_image(request: Request) -> JSONResponse:
+    """Store an image (the raw body) on the homeserver for Create Profile's
+    avatar and banner, when the page can't upload it itself. Uploaded as
+    the bot: the appservice can't upload as a real user. Only for users of
+    the bridge (``require_local_user``)."""
+    _session_user(request)
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type not in _UPLOAD_TYPES:
+        raise HTTPException(415, "Only PNG, JPEG, GIF and WebP images can be uploaded.")
+    declared = request.headers.get("content-length") or ""
+    if declared.isdigit() and int(declared) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "That image is larger than 10 MB.")
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "That image is larger than 10 MB.")
+    if not data:
+        raise HTTPException(400, "No image received")
+    extension = content_type.split("/", 1)[1].replace("jpeg", "jpg")
+    try:
+        mxc = await request.app.state.synapse.upload_media(
+            bytes(data), content_type, f"profile.{extension}", as_user_id=bot_mxid(request.app.state.config)
+        )
+    except SynapseError as exc:
+        raise HTTPException(502, "The homeserver refused that image.") from exc
+    return JSONResponse({"mxc": mxc})
 
 
 async def _danger(request: Request, action: str) -> JSONResponse:
@@ -1161,6 +1243,24 @@ async def my_avatar(request: Request) -> Response:
         download = None
     if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
         raise HTTPException(404, "No avatar")
+    return Response(download.content, media_type=download.content_type, headers={
+        "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
+    })
+
+
+@router.get("/widget/api/my_banner")
+async def my_banner(request: Request) -> Response:
+    """The user's global Matrix banner (MSC4133 ``chat.commet.profile_banner``),
+    for Create Profile to show."""
+    user = _session_user(request)
+    synapse = request.app.state.synapse
+    try:
+        mxc = str((await synapse.get_profile(user)).get(GLOBAL_BANNER_FIELD) or "")
+        download = await synapse.download_media(mxc) if mxc.startswith("mxc://") else None
+    except SynapseError:
+        download = None
+    if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
+        raise HTTPException(404, "No banner")
     return Response(download.content, media_type=download.content_type, headers={
         "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
     })

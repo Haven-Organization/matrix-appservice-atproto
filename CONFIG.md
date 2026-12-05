@@ -56,7 +56,7 @@ These are documented inline in `config.example.yaml` and only summarised here.
 | `appservice.user_prefix` | `at_` | Username prefix of ghost users. Changing it later orphans existing ghosts and needs the registration regenerated. |
 | `appservice.command_prefix` | `]` | What a command starts with when the bot isn't tagged. |
 | `appservice.other_command_prefixes` | `[]` | Other bots' command prefixes. A message whose first line is one of them followed directly by a word and a space (or nothing), or by a space (an aside), is never published. Must not include `command_prefix`. See [Sharing a Profile Room with other bridges](FEATURES.md#sharing-a-profile-room-with-other-bridges). |
-| `appservice.other_bot_users` | `[]` | Other bots' user IDs. A message tagging one is never published, and their messages are never acted on. |
+| `appservice.other_bot_users` | `[]` | Other bots' user IDs. A message tagging one is never published, and their messages are never acted on. They are also trusted as sibling bridges in a shared Profile Room (see [Profile sync](FEATURES.md#profile-sync)). |
 | `appservice.other_bridge_users` | `[]` | Regular expressions for other bridges' ghost users, matched against the whole user ID. Their messages and reactions are never acted on or answered. |
 | `storage.backend` | `sqlite` | `sqlite` or `postgresql`. See [`storage`](#storage). |
 | `storage.data_dir` | `./data` | Where `bridge.db` is kept (SQLite). |
@@ -102,6 +102,12 @@ The master switch for users of other homeservers. On, those a bridge admin has l
 **Default:** `5`
 
 How many Bluesky identities one Matrix user may have (`]create profile <handle>`). Bridge admins are never held to it. Lowering it takes nothing away from anyone who already has more.
+
+#### `bridge.profile_sync_interval_minutes`
+
+**Default:** `20`
+
+How often Profile Rooms with profile sync on (`]sync profile`) are checked against their owner's global Matrix profile, which is what catches banner changes. 0 turns the check off; name and avatar changes are still picked up when they reach the room. The check runs 15 seconds past each interval, after matrix-appservice-activitypub's and before matrix-appservice-nostr's.
 
 #### `bridge.allow_db_setting_overrides`
 
