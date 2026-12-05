@@ -109,6 +109,7 @@ def test_what_an_outsider_may_ask_for():
     req = request("/widget/api/context")
     wo.check(req, "@u:them.example")
     wo.check(request("/widget/api/my_avatar"), "@u:them.example")  # their own picture, for the profile preview
+    wo.check(request("/widget/api/prefs"), "@u:them.example")  # their own browse list
     for path in ("/widget/api/browse/timeline", "/widget/api/follow", "/widget/api/known/posts"):
         with pytest.raises(HTTPException):
             wo.check(request(path), "@u:them.example")
@@ -159,7 +160,7 @@ def test_outsiders_get_nothing_else(env, monkeypatch):
     assert len(found) > 30
     allowed = {path for (_, path), status in found.items() if status not in (403, 404, 405)}
     anyone = {path for (_, path), status in sweep(env.client, "nothing", app, ("/widget/api/",)).items() if status != 401}
-    assert allowed - anyone == {"/widget/api/context"}, sorted(allowed - anyone)
+    assert allowed - anyone == {"/widget/api/context", "/widget/api/prefs"}, sorted(allowed - anyone)
     context = env.client.get("/widget/api/context", params={"room_id": ""}, headers={"Authorization": f"Bearer {session}"}).json()
     assert context["profile"]["access"] == "none" and context["is_admin"] is False
 

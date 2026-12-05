@@ -67,7 +67,7 @@ from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space, replace_user_space
 from bridge.synapse_client import SynapseError
 from bridge.third_party import may_use_bridge
-from bridge import widget_outsiders
+from bridge import widget_outsiders, widget_prefs
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
 from bridge.widget_page import HLS_FILE as _HLS_FILE, PAGE as _PAGE
@@ -75,8 +75,8 @@ from bridge.widget_ui import API_MIN, API_VERSION, add_bundle_routes, font_respo
 
 logger = logging.getLogger(__name__)
 
-# Reading is for anyone who may open the widget.
-_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/")
+# Reading, and keeping the browse list, are for anyone who may open the widget.
+_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/", "/widget/api/prefs")
 
 
 def _bearer(request: Request) -> str:
@@ -1111,6 +1111,32 @@ async def widget_admin_reset_setting(request: Request, key: str) -> JSONResponse
     return JSONResponse(
         {"key": key, "value": _json_value(value_of(request.app.state.config, definition)), "source": "config"}
     )
+
+
+# -- kept for the user (bridge.widget_prefs) ------------------------------------------
+
+_PREFS = frozenset(("feeds",))  # the feeds they added
+_PREFS_KEY = "widget_prefs:{}"
+
+
+@router.get("/widget/api/prefs")
+async def get_prefs(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    kept = widget_prefs.load(await request.app.state.repository.get_value(_PREFS_KEY.format(user)))
+    return JSONResponse(widget_prefs.answer(kept, _PREFS))
+
+
+@router.put("/widget/api/prefs")
+async def put_prefs(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    repository = request.app.state.repository
+    key = _PREFS_KEY.format(user)
+    stored = await widget_prefs.change(request, widget_prefs.load(await repository.get_value(key)), _PREFS)
+    if stored is None:
+        await repository.delete_value(key)
+    else:
+        await repository.set_value(key, stored)
+    return JSONResponse({"ok": True})
 
 
 # -- the page -----------------------------------------------------------------------

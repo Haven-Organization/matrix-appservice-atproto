@@ -147,7 +147,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // Someone of another homeserver without a grant here: the bridge loads
   // nothing for them, so only these are asked of it.
   let outsider = false;
-  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|direct_login\/)/;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|prefs$|direct_login\/)/;
 
   async function establishSession() {
     const creds = await getOpenIdToken();
@@ -634,7 +634,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   let feedCatalog = null;
 
   // -- feed picker: the built-in feeds, suggested feeds, and the user's own
-  // added feeds, kept in localStorage (this browser only). ------------------------
+  // added feeds, kept in this browser and, for the user, on the bridge
+  // (syncPrefs), so they come along to any app or device. ------------------------
 
   const BROWSE_FEEDS_STORAGE_KEY = "bluesky-bridge-browse-feeds";
   const BROWSE_CHOICE_STORAGE_KEY = "bluesky-bridge-browse-feed";
@@ -646,8 +647,17 @@ PAGE = Page(build_page(r"""<!doctype html>
       return Array.isArray(arr) ? arr.filter((f) => f && typeof f.uri === "string" && f.uri.indexOf("at://") === 0) : [];
     } catch (e) { return []; }
   }
-  function saveUserFeeds(list) {
+  function keepUserFeeds(list) {
     try { localStorage.setItem(BROWSE_FEEDS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function saveUserFeeds(list) {
+    keepUserFeeds(list);
+    prefChanged("feeds");
+  }
+  syncedPref("feeds", loadUserFeeds, (v) => keepUserFeeds(Array.isArray(v) ? v : []), (v) => !v.length);
+  // The list as the bridge keeps it, in the menu on Home.
+  function feedsSynced() {
+    if (homeState && refreshHomeMenu && currentTab === "home" && !profileView && !threadView && !createIdentityView) refreshHomeMenu();
   }
   function addUserFeed(feed) {
     const list = loadUserFeeds().filter((f) => f.uri !== feed.uri);
@@ -1825,6 +1835,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       }
       if (bridge.absent) outsider = true;
       signIn.ok();
+      syncPrefs(bridge.absent ? null : api, feedsSynced);
       if (refreshHome) refreshHome();
       await loadContext();
     } catch (e) {
