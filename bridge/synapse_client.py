@@ -264,6 +264,10 @@ class SynapseClient:
     async def leave_room(self, room_id: str, *, as_user_id: str) -> None:
         await self._request("POST", f"/_matrix/client/v3/rooms/{room_id}/leave", as_user_id=as_user_id, room_id=room_id)
 
+    async def forget_room(self, room_id: str, *, as_user_id: str) -> None:
+        """Forget a room already left, so it drops out of the room list."""
+        await self._request("POST", f"/_matrix/client/v3/rooms/{room_id}/forget", as_user_id=as_user_id, room_id=room_id)
+
     async def get_account_data(self, user_id: str, event_type: str) -> dict[str, Any] | None:
         """``user_id``'s global account data of ``event_type``, or ``None``
         if it has none."""

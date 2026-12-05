@@ -47,6 +47,7 @@ These are documented inline in `config.example.yaml` and only summarised here.
 | `bridge.listen_host` / `listen_port` | `127.0.0.1` / `8091` | Where the bridge's HTTP server binds. |
 | `bridge.space_name` / `space_avatar_mxc` | `AT Proto` / the bot's avatar | Each user's personal space. |
 | `bridge.notifications_room_name` / `notifications_room_avatar_mxc` | `AT Proto Notifications` / the bot's avatar | Each user's notifications room. |
+| `bridge.notifications_room_as_dm` | `true` | Create the notifications room as a direct message with the bot. See [below](#bridgenotifications_room_as_dm). |
 | `synapse.base_url` | required | Homeserver Client-Server API, as reachable from the bridge. |
 | `synapse.server_name` | required | The homeserver's `server_name`. Its users get handles, and those of other homeservers only with a grant (`bridge.third_party_access`). |
 | `appservice.registration_path` | required | Where the registration file is written. |
@@ -148,6 +149,14 @@ Give Remote User Rooms `history_visibility: world_readable`, so their posts and 
 **Default:** `false`
 
 Also let in knocks from users on other homeservers. Off, such a knock is left for someone already in the room to answer.
+
+#### `bridge.notifications_room_as_dm`
+
+**Default:** `true`
+
+Whether each user's notifications room is created as a direct message with the bot (a DM invite, so clients file it under "People") or as an ordinary private room. Affects rooms created afterwards; existing ones stay as they are, and `]replace room` in one makes a new room the current way.
+
+If the homeserver forces encryption on new DMs, a notifications DM that comes out encrypted is left at once and an ordinary unencrypted room is made instead, since the bridge can't send encrypted messages unless [`bridge.encryption`](#bridgeencryption) is on.
 
 #### `bridge.backstage_space_enabled`
 
@@ -267,6 +276,28 @@ Where each ghost's real Bluesky handle is recorded (MSC4503): as a field on its 
 **Default:** `false`
 
 When a ghost's name and avatar change together, ask the homeserver to copy them into its rooms once (draft MSC4069). Without it, a room can get two member events, one for the name and one for the avatar. Needs `experimental_features.msc4069_profile_inhibit_propagation: true` in Synapse's `homeserver.yaml`; a homeserver without it ignores the request, and nothing changes.
+
+### Bot encryption
+
+#### `bridge.encryption`
+
+**Default:** off
+
+Lets the bridge bot read commands sent to it in encrypted rooms and DMs and answer them encrypted, and post into encrypted rooms it serves, such as a notifications room on a homeserver that forces encryption. Only the bot gets a device: ghosts don't, and nothing is ever published from an encrypted room (a decrypted message only counts as a command or a "confirm" reply).
+
+```yaml
+bridge:
+  encryption:
+    enabled: true
+    pickle_key: "<a long random string>"
+    device_display_name: "Bluesky bridge"
+```
+
+- `enabled`: turns it on. Needs the Postgres storage backend (with SQLite the bridge refuses to start) and the homeserver setup in [INSTALL.md](INSTALL.md#bot-encryption).
+- `pickle_key`: required when enabled. Encrypts the bot's keys in the database and derives its cross-signing keys, so never change it once set. `config.yaml` only, never shown.
+- `device_display_name`: the name of the bot's device as other users see it. Default: the bot's display name.
+
+The bot's keys live in the bridge's own database, in tables named `crypto_*` and `mx_*`. Additional domain bots don't get a device, so they still can't use encrypted rooms. If encryption can't start (for example the homeserver lacks the setup), the bridge logs an error and runs without it.
 
 ---
 

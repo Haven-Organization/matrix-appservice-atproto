@@ -37,6 +37,7 @@ from bridge.commands import _first_line, bot_mxid, is_bot_user, is_own_bot, noti
 from bridge.follows import invite_to_room
 from bridge.handle_provisioning import HandleRejected
 from bridge.identities import acting_account
+from bridge.notifications import create_notifications_room
 from bridge.onboarding import ensure_user_rooms
 from bridge.pds import PdsError
 from bridge.profile_rooms import bind_profile_room, create_profile_room
@@ -544,15 +545,7 @@ async def _execute_replace_room(request: Request, *, sender: str, room_id: str, 
             # Made by an additional domain's bot for that domain's users,
             # as a new one would be (see bridge.notifications).
             creator = domain_bot_for_user(config, owner) or bot
-            new_room_id = await synapse.create_room(
-                as_user_id=creator,
-                name=config.bridge.notifications_room_name,
-                invite=[owner],
-                is_direct=True,
-                preset="trusted_private_chat",
-                avatar_mxc=config.bridge.notifications_room_avatar_mxc or config.appservice.bot_avatar_mxc,
-                predecessor=predecessor,
-            )
+            new_room_id = await create_notifications_room(app, owner, creator, predecessor=predecessor)
             if creator != bot:
                 await record_room(app, new_room_id, creator)
             await repository.set_notifications_room(owner, new_room_id)

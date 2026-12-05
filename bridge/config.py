@@ -66,6 +66,10 @@ class BridgeSection:
     # Likewise for each user's notifications room.
     notifications_room_name: str = "AT Proto Notifications"
     notifications_room_avatar_mxc: str | None = None
+    # Create each notifications room as a direct message with the bot
+    # (true) or as an ordinary private room. Only affects rooms created
+    # after the change.
+    notifications_room_as_dm: bool = True
     # -- MSC4501 and friends: same settings, names and defaults as
     # matrix-appservice-activitypub. See bridge.msc4501.
     #
@@ -437,6 +441,9 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         raise ConfigError(
             f"bridge.local_profile_room_join_rule must be one of {join_rules}, got {local_profile_room_join_rule!r}"
         )
+    notifications_room_as_dm = bridge_raw.get("notifications_room_as_dm", True)
+    if not isinstance(notifications_room_as_dm, bool):
+        raise ConfigError(f"bridge.notifications_room_as_dm must be true or false, got {notifications_room_as_dm!r}")
     bridge_section = BridgeSection(
         domain=_require(bridge_raw, "domain", "bridge").lower().rstrip("."),
         public_base_url=_require(bridge_raw, "public_base_url", "bridge").rstrip("/"),
@@ -449,6 +456,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         space_avatar_mxc=bridge_raw.get("space_avatar_mxc") or None,
         notifications_room_name=str(bridge_raw.get("notifications_room_name") or "AT Proto Notifications"),
         notifications_room_avatar_mxc=bridge_raw.get("notifications_room_avatar_mxc") or None,
+        notifications_room_as_dm=notifications_room_as_dm,
         use_msc4501_post_event_type=bool(bridge_raw.get("use_msc4501_post_event_type", False)),
         set_msc4501_relates_to=bool(bridge_raw.get("set_msc4501_relates_to", True)),
         use_msc4501_content_inline=bool(bridge_raw.get("use_msc4501_content_inline", True)),

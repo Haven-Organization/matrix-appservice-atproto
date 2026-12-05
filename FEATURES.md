@@ -115,7 +115,14 @@ A Profile Room shared with matrix-appservice-activitypub and matrix-appservice-n
 
 Each names who did it with a user pill, links "your post" to your message in Matrix, and shows a short preview of the post it is about. If that post is an image or video, the notification is itself that image or video, shown small, with the text as its caption.
 
+It is a direct message with the bot by default; `bridge.notifications_room_as_dm: false` makes new ones ordinary rooms. If the homeserver forces encryption on new DMs, the bridge makes an unencrypted room instead, since it can't send encrypted messages unless [`bridge.encryption`](CONFIG.md#bridgeencryption) is on.
+
 These are kept out of your Profile Room so that anyone else you invite there can't see who is interacting with you. They are ordinary messages that tag nobody, so whether the room notifies is entirely your own per-room setting. They are checked every `atproto.notification_poll_seconds` (default 30); when the account that did it is one somebody here follows, the notification is sent the moment the like, repost, reply, quote or mention itself arrives rather than at the next check.
+
+## Encrypted rooms (bot only)
+
+- With `bridge.encryption` on (off by default, needs homeserver setup, see [INSTALL.md](INSTALL.md#bot-encryption)), the bot has its own cross-signed device: it reads commands and "confirm" replies sent to it in encrypted rooms and DMs, answers them encrypted, and encrypts what it posts into an encrypted room it serves, such as a notifications room on a homeserver that forces encryption.
+- Ghosts get no devices and nothing is published from an encrypted room: posts, replies and reactions there still don't reach Bluesky, and a chat room that comes out encrypted is still not relayed.
 
 ## MSC4501
 

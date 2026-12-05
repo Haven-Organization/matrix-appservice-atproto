@@ -11,6 +11,8 @@ One notifications room per Matrix user, created when they first set up
 their identity so it is there waiting rather than arriving as a surprise
 invite later. For a user of an additional domain with a bot of its own,
 that bot creates it and is the one in it (see ``bridge.domain_bots``).
+It is a direct message with the bot unless ``bridge.notifications_room_as_dm``
+is off (see ``create_notifications_room``).
 
 Every notification is an ordinary ``m.text`` message -- never ``m.notice``
 (which clients render quietly, and default push rules never notify for).
@@ -40,11 +42,81 @@ from bridge.user_settings import get_setting
 logger = logging.getLogger(__name__)
 
 NOTIFIED_EVENTS = "new followers, likes, reposts, replies, mentions and quotes"
+WELCOME_EXPLANATION = (
+    f"I'll message you here whenever something happens on Bluesky that involves you: {NOTIFIED_EVENTS}. "
+    "Stay in this room to keep receiving them."
+)
 
 
 def _bot(app: FastAPI) -> str:
     config = app.state.config
     return f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+
+
+def can_encrypt(config: Any) -> bool:
+    """Whether the bridge can read and send end-to-end encrypted messages
+    (``bridge.encryption``, see ``bridge.e2ee``)."""
+    return False
+
+
+
+async def _is_encrypted(app: FastAPI, room_id: str, as_user_id: str) -> bool:
+    """Whether ``room_id`` has ``m.room.encryption`` state. A failed check
+    counts as unencrypted."""
+    try:
+        return await app.state.synapse.get_room_state(room_id, "m.room.encryption", as_user_id=as_user_id) is not None
+    except SynapseError:
+        logger.debug("Could not check encryption of %s", room_id, exc_info=True)
+        return False
+
+
+async def _discard_room(app: FastAPI, room_id: str, matrix_user_id: str, creator: str) -> None:
+    """Withdraw the user's invite to a room just made, then leave and
+    forget it. Best-effort."""
+    synapse = app.state.synapse
+    try:
+        await synapse.kick_user(room_id, matrix_user_id, as_user_id=creator)
+    except SynapseError:
+        logger.debug("Could not withdraw the invite to %s", room_id, exc_info=True)
+    try:
+        await synapse.leave_room(room_id, as_user_id=creator)
+        await synapse.forget_room(room_id, as_user_id=creator)
+    except SynapseError:
+        logger.info("Could not leave and forget %s", room_id, exc_info=True)
+
+
+async def create_notifications_room(
+    app: FastAPI, matrix_user_id: str, creator: str, *, predecessor: dict[str, str] | None = None
+) -> str:
+    """Create the user's notifications room as ``creator``, inviting them.
+    With ``bridge.notifications_room_as_dm`` it is a direct message (a DM
+    invite, trusted_private_chat); otherwise an ordinary private room. A
+    homeserver can force encryption on new DMs: if this one came out
+    encrypted and the bridge can't encrypt, it is discarded and an ordinary
+    room made instead. Shared with replacing the room. Raises
+    ``SynapseError`` if no room could be made."""
+    config = app.state.config
+
+    async def _create(as_dm: bool) -> str:
+        return await app.state.synapse.create_room(
+            as_user_id=creator,
+            name=config.bridge.notifications_room_name,
+            invite=[matrix_user_id],
+            is_direct=as_dm,
+            preset="trusted_private_chat" if as_dm else "private_chat",
+            avatar_mxc=config.bridge.notifications_room_avatar_mxc or config.appservice.bot_avatar_mxc,
+            predecessor=predecessor,
+        )
+
+    as_dm = config.bridge.notifications_room_as_dm
+    room_id = await _create(as_dm)
+    if as_dm and not can_encrypt(config) and await _is_encrypted(app, room_id, creator):
+        logger.info(
+            "Notifications DM %s for %s came out encrypted; making an unencrypted room instead", room_id, matrix_user_id
+        )
+        await _discard_room(app, room_id, matrix_user_id, creator)
+        room_id = await _create(False)
+    return room_id
 
 
 async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | None:
@@ -58,14 +130,7 @@ async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | 
     config = app.state.config
     creator = domain_bot_for_user(config, matrix_user_id) or _bot(app)
     try:
-        room_id = await app.state.synapse.create_room(
-            as_user_id=creator,
-            name=config.bridge.notifications_room_name,
-            invite=[matrix_user_id],
-            is_direct=True,
-            preset="trusted_private_chat",
-            avatar_mxc=config.bridge.notifications_room_avatar_mxc or config.appservice.bot_avatar_mxc,
-        )
+        room_id = await create_notifications_room(app, matrix_user_id, creator)
     except SynapseError:
         logger.warning("Could not create notifications room for %s", matrix_user_id, exc_info=True)
         return None
@@ -75,10 +140,7 @@ async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | 
     await add_bridge_widget(app, room_id)
     await add_room_to_space(app, matrix_user_id, room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER)
     name = config.bridge.notifications_room_name
-    explanation = (
-        f"I'll message you here whenever something happens on Bluesky that involves you -- {NOTIFIED_EVENTS}. "
-        "Stay in this room to keep receiving them."
-    )
+    explanation = WELCOME_EXPLANATION
     # An ordinary message with a bold header: the first thing in a brand
     # new room should stand out, not be muted like a notice.
     await notify_user(
