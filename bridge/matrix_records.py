@@ -29,7 +29,11 @@ isn't to a Bluesky post), "post" linking to it (``reply_header``). Kept:
 ``reply_to``, a dict whose presence makes it v5, holding ``link`` -- the
 answered post's address, only when the relation's copy of it lacks one --
 and, for an edit whose new content dropped the relation, ``displayname``.
-New records are v4, or v5 for such a reply; v1-v3 are only read.
+v6 is v5 (``reply_to`` optional, v4 without it) except for an MSC4501
+quote or cross-posted reply (``bridge.msc4501_records.classify``): its text
+is what the poster wrote (``social.body``), never the body MSC4501 clients
+write for other clients ("⤵️ Reply to X's post:", the reply, a permalink).
+Every new record is v6; v1-v5 are only read.
 
 Repost cards (``matrix_repost_card``): v1 is the original. A post linking
 to something reposted through another bridge sharing the Profile Room
@@ -52,6 +56,11 @@ kept (falling back to the inline copy's own ``body``, which a Haven repost
 record's copy carries instead of ``social.body``), and "RT: <link>" as the
 last line. The embed is ``media`` if kept, else a link card to the
 original. Kept: ``media`` and ``link``, as in v3.
+v5 is every new card (``repost_card_record_v5``): v4, but an MSC4501 quote
+leads with what its poster wrote, and the reposted text is the relation's
+inline copy's, never the quote's own ``social.body`` (which is the
+caption). Its ``media`` is the quote's own attachment if it has one. Kept:
+``media`` and ``link``, as in v4.
 
 Profiles: v1 is the original. v2 adds ``pinned``, the post pinned in the
 Profile Room (``{"event_id", "ref"}``, ``ref`` a strong reference to it);
@@ -66,6 +75,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from bridge.atproto import lexjson
+from bridge.msc4501_records import QUOTE, classify, is_bare_name, words_view
 from bridge.record_sources import RecordSources
 from bridge.synapse_client import SynapseClient
 
@@ -383,7 +393,14 @@ def rich_post_parts(
     text = post_text(event, offset=offset, trailing=trailing)
     if text is None:
         return None
-    content = event.get("content") or {}
+    return _rich_headed_parts(text, event.get("content") or {}, event, reply_to)
+
+
+def _rich_headed_parts(
+    text: str, content: dict[str, Any], event: dict[str, Any], reply_to: dict[str, Any] | None
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """``text`` (its links read from ``content``) as posts, headed by
+    ``reply_header`` of ``event`` when ``reply_to`` is given."""
     if reply_to is None:
         return rich_parts(text, content)
     plain, links = rich_text(text, content)
@@ -539,6 +556,65 @@ def post_record_v5(
     return _post_record(event, text, facets, embed=embed, reply=reply)
 
 
+def post_text_v6(event: dict[str, Any], *, offset: int = 0, trailing: str | None = None) -> str | None:
+    """v6's ``post_text``: for an MSC4501 quote or cross-posted reply, what
+    its poster wrote (``bridge.msc4501_records.classify``), never the body
+    written for other clients; any other message's as before."""
+    view = words_view(event)
+    if view is None:
+        return post_text(event, offset=offset, trailing=trailing)
+    msgtype = (event.get("content") or {}).get("msgtype")
+    text = post_text(view, trailing=trailing)
+    if msgtype == "m.text":
+        return text
+    return (text or "") if msgtype in MEDIA_MSGTYPES else None
+
+
+def quoted_link_suffix_v6(event: dict[str, Any], *, offset: int = 0, quoted: str | None = None) -> str | None:
+    """``quoted_link_suffix`` of the text ``post_text_v6`` reads."""
+    view = words_view(event)
+    return quoted_link_suffix(event, offset=offset, quoted=quoted) if view is None else quoted_link_suffix(view, quoted=quoted)
+
+
+def rich_post_parts_v6(
+    event: dict[str, Any],
+    *,
+    offset: int = 0,
+    trailing: str | None = None,
+    reply_to: dict[str, Any] | None = None,
+) -> list[tuple[str, list[dict[str, Any]]]] | None:
+    """``rich_post_parts`` of the text ``post_text_v6`` reads."""
+    view = words_view(event)
+    if view is None:
+        return rich_post_parts(event, offset=offset, trailing=trailing, reply_to=reply_to)
+    text = post_text_v6(event, trailing=trailing)
+    if text is None:
+        return None
+    return _rich_headed_parts(text, view["content"], event, reply_to)
+
+
+def post_record_v6(
+    event: dict[str, Any],
+    *,
+    part: int = 0,
+    embed: dict[str, Any] | None = None,
+    reply: dict[str, Any] | None = None,
+    offset: int = 0,
+    drop_link_to: str | None = None,
+    reply_to: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """v5 (``reply_to`` optional: v4 without it), but an MSC4501 quote or
+    cross-posted reply says what its poster wrote (``post_text_v6``)."""
+    if is_redacted(event):
+        return None
+    trailing = quoted_link_suffix_v6(event, offset=offset, quoted=drop_link_to)
+    parts = rich_post_parts_v6(event, offset=offset, trailing=trailing, reply_to=reply_to)
+    if parts is None or part >= len(parts):
+        return None
+    text, facets = parts[part]
+    return _post_record(event, text, facets, embed=embed, reply=reply)
+
+
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -678,6 +754,88 @@ def repost_card_record_v4(
             "external": {"uri": link, "title": author or link, "description": ""},
         }
     return record
+
+
+def repost_card_record_v5(
+    event: dict[str, Any], *, media: dict[str, Any] | None = None, link: str | None = None
+) -> dict[str, Any] | None:
+    """v4, but an MSC4501 quote (``bridge.msc4501_records.classify``) leads
+    with what its poster wrote, its links as links, and the reposted text
+    is the relation's inline copy's (``quoted_post_text``), never the
+    quote's own ``social.body``. ``media`` is then the quote's own
+    attachment if it has one. Anything else is v4."""
+    if is_redacted(event):
+        return None
+    content = event.get("content") or {}
+    relation = repost_relation(content)
+    record = classify(content)
+    if relation is None or record.kind != QUOTE:
+        return repost_card_record_v4(event, media=media, link=link)
+    link = external_url(event) or link
+    view = words_view(event) or {}
+    caption, caption_links = rich_text(record.text, view.get("content") or {})
+    said = quoted_post_text(content)
+    if media is None and link is None and not said and not caption:
+        return None
+    name = relation.get("displayname")
+    author = _clip(name, _MAX_CARD_TITLE_LENGTH) if isinstance(name, str) and name.strip() else ""
+    heading = f"🔁 reposted {author}'s post:" if author else "🔁 reposted a post:"
+    footer = f"RT: {link}" if link is not None else ""
+    fixed = len(heading) + (len(footer) + 2 if footer else 0)
+    room = MAX_POST_LENGTH - fixed - 2
+    if room < 2:
+        caption, caption_links = "", []
+    elif len(caption) > room:
+        cut = caption[: room - 1].rstrip()
+        caption = cut + "…"
+        caption_links = [(start, min(end, len(cut)), address) for start, end, address in caption_links if start < len(cut)]
+    room = MAX_POST_LENGTH - fixed - (len(caption) + 2 if caption else 0) - 2
+    said = _clip_keeping_lines(said, room) if said and room > 1 else ""
+    text = "\n\n".join(part for part in (caption, heading, said, footer) if part)
+    facets = []
+    for start, end, address in caption_links:
+        byte_start = len(text[:start].encode("utf-8"))
+        facets.append(
+            {
+                "index": {"byteStart": byte_start, "byteEnd": byte_start + len(text[start:end].encode("utf-8"))},
+                "features": [{"$type": "app.bsky.richtext.facet#link", "uri": address}],
+            }
+        )
+    if link is not None:
+        start = len(text[: -len(link)].encode("utf-8"))
+        facets.append(
+            {
+                "index": {"byteStart": start, "byteEnd": start + len(link.encode("utf-8"))},
+                "features": [{"$type": "app.bsky.richtext.facet#link", "uri": link}],
+            }
+        )
+    result: dict[str, Any] = {"$type": POST_COLLECTION, "text": text}
+    if facets:
+        result["facets"] = facets
+    result["createdAt"] = _timestamp(int(event.get("origin_server_ts", 0)))
+    if media is not None:
+        result["embed"] = media
+    elif link is not None:
+        result["embed"] = {
+            "$type": EXTERNAL_EMBED_TYPE,
+            "external": {"uri": link, "title": author or link, "description": ""},
+        }
+    return result
+
+
+def quoted_post_text(content: dict[str, Any]) -> str:
+    """The quoted post's own text, from the quote's relation's inline copy
+    of it: its ``social.body``, else its body, but not a bare file name or
+    a copy that is itself a repost without ``social.body``."""
+    relation = repost_relation(content) or {}
+    inline = relation.get("content") if isinstance(relation.get("content"), dict) else {}
+    said = inline.get(_SOCIAL_BODY_FIELD)
+    if isinstance(said, str) and said.strip():
+        return "" if said.strip() == inline.get("filename") else said
+    body = inline.get("body")
+    if not isinstance(body, str) or not body.strip() or repost_relation(inline) is not None or is_bare_name(inline):
+        return ""
+    return body
 
 
 def _clip_keeping_lines(text: str, limit: int) -> str:
@@ -822,9 +980,10 @@ def post_source(
     drop_link_to: str | None = None,
     reply_to: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # Every new record is v6 (v4 and v5 are only read).
     source: dict[str, Any] = {
         "kind": "matrix_post",
-        "v": 4 if reply_to is None else 5,
+        "v": 6,
         "room_id": room_id,
         "event_id": event_id,
         "part": part,
@@ -912,7 +1071,7 @@ def register_matrix_sources(sources: RecordSources, synapse: SynapseClient, *, b
         return event
 
     async def rebuild_post(source: dict[str, Any]) -> Any:
-        if source.get("v") not in (1, 2, 3, 4, 5):
+        if source.get("v") not in (1, 2, 3, 4, 5, 6):
             raise ValueError(f"Unknown matrix_post version {source.get('v')!r}")
         event = await fetch_event(source)
         if event is None:
@@ -931,6 +1090,16 @@ def register_matrix_sources(sources: RecordSources, synapse: SynapseClient, *, b
                 reply=reply,
                 offset=int(source.get("offset", 0)),
                 trailing=str(source["trailing"]),
+            )
+        if source["v"] == 6:
+            return post_record_v6(
+                event,
+                part=int(source.get("part", 0)),
+                embed=embed,
+                reply=reply,
+                offset=int(source.get("offset", 0)),
+                drop_link_to=source.get("drop_link_to"),
+                reply_to=dict(source["reply_to"]) if "reply_to" in source else None,
             )
         if source["v"] == 5:
             return post_record_v5(
@@ -953,14 +1122,16 @@ def register_matrix_sources(sources: RecordSources, synapse: SynapseClient, *, b
         )
 
     async def rebuild_repost_card(source: dict[str, Any]) -> Any:
-        if source.get("v") not in (1, 2, 3, 4):
+        if source.get("v") not in (1, 2, 3, 4, 5):
             raise ValueError(f"Unknown matrix_repost_card version {source.get('v')!r}")
         event = await fetch_event(source)
         if event is None:
             return None
-        if source["v"] in (2, 3, 4):
+        if source["v"] in (2, 3, 4, 5):
             media = lexjson.from_json(source["media"]) if "media" in source else None
-            build = {2: repost_card_record_v2, 3: repost_card_record_v3, 4: repost_card_record_v4}[source["v"]]
+            build = {
+                2: repost_card_record_v2, 3: repost_card_record_v3, 4: repost_card_record_v4, 5: repost_card_record_v5
+            }[source["v"]]
             return build(event, media=media, link=source.get("link"))
         thumb = lexjson.from_json(source["thumb"]) if "thumb" in source else None
         return repost_card_record_v1(event, thumb=thumb, link=source.get("link"))

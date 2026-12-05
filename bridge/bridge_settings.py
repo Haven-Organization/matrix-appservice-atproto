@@ -125,7 +125,7 @@ def _int_field(
 
 def _float_field(
     key: str, section: str, field_name: str, label: str, description: str,
-    *, editable: bool = True, sensitive: bool = False, minimum: float | None = None,
+    *, editable: bool = True, sensitive: bool = False, minimum: float | None = None, maximum: float | None = None,
 ) -> BridgeSettingDefinition:
     def _parse(value: Any) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -133,6 +133,8 @@ def _float_field(
         parsed = float(value)
         if minimum is not None and parsed < minimum:
             raise SettingError(f'"{key}" must be at least {minimum}.')
+        if maximum is not None and parsed > maximum:
+            raise SettingError(f'"{key}" must be at most {maximum}.')
         return parsed
 
     return BridgeSettingDefinition(
@@ -266,6 +268,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.set_msc4501_relates_to", "bridge", "set_msc4501_relates_to", "Set MSC4501 relates_to", "Add org.matrix.msc4501.social.relates_to to mirrored replies, quotes and reposts. Purely additive."),
         _bool_field("bridge.use_msc4501_content_inline", "bridge", "use_msc4501_content_inline", "MSC4501 content_inline for reposts", "For a mirrored repost, assert that the event already is the reposted post instead of repeating its content inside the relation."),
         _enum_field("bridge.quote_import_policy", "bridge", "quote_import_policy", "Quote-post import policy", "Whether a quote-post's target gets imported when it isn't in Matrix yet: \"known\" (only if its author already has a room), \"always\" or \"never\".", ("known", "always", "never")),
+        _float_field("bridge.repost_reaction_grace_seconds", "bridge", "repost_reaction_grace_seconds", "🔁 reaction grace (seconds)", "How long a 🔁 reaction waits before reposting, so the repost or quote record an MSC4501 client posts with it goes out alone. 0 to 10; 0 reposts at once.", minimum=0, maximum=10),
         _bool_field("bridge.msc4144_per_message_profiles", "bridge", "msc4144_per_message_profiles", "MSC4144 per-message profiles", "Give a message the bot sends on a user's behalf that user's name and avatar, so it reads as their own action."),
         _bool_field("bridge.chat_rooms_as_dms", "bridge", "chat_rooms_as_dms", "Chat rooms as DMs", "Create chat rooms as Matrix direct messages. Only turn on where DMs aren't encrypted by default: the bridge can't read an encrypted room."),
         _bool_field("bridge.set_msc4501_profile_room", "bridge", "set_msc4501_profile_room", "Set MSC4501 profile room", "Set org.matrix.msc4501.social.profile_room on every ghost's profile. Needs MSC4133 on the homeserver; existing ghosts are updated right away."),

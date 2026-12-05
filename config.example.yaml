@@ -50,6 +50,10 @@ bridge:
   notifications_room_name: "AT Proto Notifications"
   # notifications_room_avatar_mxc: "mxc://example.org/abcdef"
 
+  # How long a 🔁 reaction waits before reposting (0 to 10 seconds), so the
+  # repost or quote record an MSC4501 client posts with it goes out alone.
+  # repost_reaction_grace_seconds: 3
+
 synapse:
   # Client-Server API base URL of your homeserver, as reachable from the
   # bridge process.

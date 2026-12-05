@@ -43,6 +43,13 @@ case from this: redacting the EDIT event itself (not the original post --
 not something any normal client does) would make a later self-heal see
 the source event as gone and delete the post.
 
+An MSC4501 client's quote or cross-posted reply is read again from the
+edit (``bridge.msc4501_records``): the post says what the poster now
+wrote and keeps quoting or answering what it did (a quote that became a
+plain repost before quotes were told apart becomes the quote-post). An
+edited quote of a post on another network rebuilds its repost card
+(``repost_card_record_v5``). A plain repost is never edited.
+
 Replies published via ``bridge.interactions`` (not Profile Room top-level
 posts) are deliberately NOT covered yet -- same incremental-scope pattern
 as the AP sibling leaving DM/Chat edits for later; that module's own
@@ -68,16 +75,20 @@ from bridge.matrix_records import (
     POST_COLLECTION,
     RECORD_EMBED_TYPE,
     RECORD_WITH_MEDIA_EMBED_TYPE,
-    post_record_v5,
+    post_record_v6,
     post_source,
-    post_text,
-    quoted_link_suffix,
+    post_text_v6,
+    quoted_link_suffix_v6,
+    repost_card_record_v5,
+    repost_card_source,
     reply_header_link,
-    rich_post_parts,
+    rich_post_parts_v6,
     social_reply_relation,
 )
+from bridge.msc4501_records import PLAIN, QUOTE, classify
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import find_linked_post
+from bridge.post_mirroring import REPOST_COLLECTION
 from bridge.posters import is_poster
 from bridge.profile_posts import _build_embed, refresh_pin
 
@@ -167,17 +178,34 @@ async def _apply_edit(
     Bluesky was updated (in place or anew)."""
     room_id = synthetic["room_id"]
     new_content = synthetic.get("content") or {}
-    text = post_text(synthetic, offset=0)
+    kind = classify(new_content).kind
+    cards = [row for row in rows if _source(row).get("kind") == "matrix_repost_card"]
+    if cards:
+        # A repost card (of a post on another network): an MSC4501 quote's
+        # caption is in it.
+        return await _apply_card_edit(
+            request, account, cards[0], synthetic, edit_event_id=edit_event_id, target_event_id=target_event_id,
+            force=force,
+        )
+    if kind == PLAIN:
+        return False  # a plain repost is never edited: nothing to say
+    # An MSC4501 quote keeps quoting what it quoted: from its post's embed,
+    # or (one made before quotes were published as quotes) the repost it
+    # became, which is replaced by the quote-post.
+    kept_quote = _kept_quote(rows) if kind == QUOTE else None
+    if kept_quote is None and not any(row.collection == POST_COLLECTION for row in rows):
+        return False  # nothing a message's edit changes
+    text = post_text_v6(synthetic, offset=0)
     trailing = None
-    quoted = None
-    if text:
+    quoted = kept_quote
+    if text and quoted is None:
         linked = await find_linked_post(request.app, text)
         if linked is not None:
             _url, quoted = linked
-            trailing = quoted_link_suffix(synthetic, offset=0, quoted=quoted["uri"])
+            trailing = quoted_link_suffix_v6(synthetic, offset=0, quoted=quoted["uri"])
     drop_link_to = quoted["uri"] if trailing is not None else None
     reply_header = _kept_reply_header(_first_part(rows), new_content, original)
-    parts = rich_post_parts(synthetic, offset=0, trailing=trailing, reply_to=reply_header)
+    parts = rich_post_parts_v6(synthetic, offset=0, trailing=trailing, reply_to=reply_header)
     if parts is None:
         if new_content.get("msgtype") != "m.text":
             await notice(request, room_id, "That kind of message can't be published to Bluesky.")
@@ -201,7 +229,7 @@ async def _apply_edit(
         embed = {"$type": RECORD_WITH_MEDIA_EMBED_TYPE, "record": record_embed, "media": embed} if embed else record_embed
 
     first = _first_part(rows)
-    if len(parts) == 1 and len(rows) == 1 and not force:
+    if len(parts) == 1 and len(rows) == 1 and first.collection == POST_COLLECTION and not force:
         interactions = await _interactions(request, rows)
         if interactions != "":
             await _edit_in_place(
@@ -240,6 +268,82 @@ def _source(row: RecordRow) -> dict[str, Any]:
 
 def _first_part(rows: list[RecordRow]) -> RecordRow:
     return min(rows, key=lambda row: int(_source(row).get("part", 0)))
+
+
+def _kept_quote(rows: list[RecordRow]) -> dict[str, str] | None:
+    """What the posts made from a message quote (a strong reference): the
+    first post's quote embed, or the subject of a repost made from it."""
+    for row in rows:
+        source = _source(row)
+        if row.collection == REPOST_COLLECTION:
+            subject = (source.get("record") or {}).get("subject")
+            if isinstance(subject, dict) and subject.get("uri") and subject.get("cid"):
+                return {"uri": str(subject["uri"]), "cid": str(subject["cid"])}
+            continue
+        embed = source.get("embed") if row.collection == POST_COLLECTION and not source.get("part") else None
+        if not isinstance(embed, dict):
+            continue
+        if embed.get("$type") == RECORD_WITH_MEDIA_EMBED_TYPE:
+            embed = embed.get("record") or {}
+        record = embed.get("record") if embed.get("$type") == RECORD_EMBED_TYPE else None
+        if isinstance(record, dict) and record.get("uri") and record.get("cid"):
+            return {"uri": str(record["uri"]), "cid": str(record["cid"])}
+    return None
+
+
+async def _apply_card_edit(
+    request: Request, account: Account, row: RecordRow, synthetic: dict,
+    *, edit_event_id: str, target_event_id: str, force: bool,
+) -> bool:
+    """``_apply_edit`` for a repost card (``bridge.repost_cards``): the card
+    built again from the edited message (``repost_card_record_v5``), with
+    the media and address it was made with."""
+    room_id = synthetic["room_id"]
+    source = _source(row)
+    media = lexjson.from_json(source["media"]) if "media" in source else None
+    link = source.get("link")
+    record = repost_card_record_v5(synthetic, media=media, link=link)
+    if record is None:
+        return False
+    new_source = repost_card_source(room_id, edit_event_id, media=media, link=link, v=5)
+    pds = request.app.state.pds
+    interactions = None if force else await _interactions(request, [row])
+    if interactions is None and not force or interactions:
+        try:
+            await pds.put_record(
+                account.did, row.collection, row.rkey, record, source=new_source, matrix_event_id=target_event_id,
+            )
+        except PdsError as exc:
+            logger.warning("Editing card %s for %s failed: %s", target_event_id, account.did, exc.message)
+            await notice(request, room_id, "Couldn't update that post on Bluesky.")
+            return False
+        p = request.app.state.config.appservice.command_prefix
+        why = (
+            f"it already has {interactions} there" if interactions
+            else "I couldn't check whether anyone has interacted with it there"
+        )
+        await notice(
+            request, room_id,
+            f"Bluesky doesn't show edits to posts, and {why}, so it still shows the original. "
+            f"To show the edit anyway, as a new post (losing those), reply to the post with {p}republish.",
+        )
+        return True
+    writes = [
+        Write("delete", row.collection, row.rkey),
+        Write(
+            "create", POST_COLLECTION, pds.next_record_key(), record, source=new_source,
+            matrix_event_id=target_event_id,
+        ),
+    ]
+    try:
+        await pds.apply_writes(account.did, writes)
+    except PdsError as exc:
+        logger.warning("Republishing edited card %s for %s failed: %s", target_event_id, account.did, exc.message)
+        await notice(request, room_id, "Couldn't update that post on Bluesky.")
+        return False
+    logger.info("Republished card %s for %s (source event %s)", target_event_id, account.did, edit_event_id)
+    await refresh_pin(request, account.did, target_event_id)
+    return True
 
 
 def _thread_reply(row: RecordRow) -> dict[str, Any] | None:
@@ -320,7 +424,7 @@ def _kept_reply_header(row: RecordRow, new_content: dict, original: dict | None)
         source = json.loads(row.source)
     except ValueError:
         return None
-    if source.get("v") != 5:
+    if source.get("v") not in (5, 6) or (source.get("v") == 6 and "reply_to" not in source):
         return None
     kept = dict(source.get("reply_to") or {})
     relation = social_reply_relation((original or {}).get("content") or {})
@@ -341,7 +445,7 @@ async def _edit_in_place(
     *, edit_event_id: str, target_event_id: str, drop_link_to: str | None, reply_header: dict[str, Any] | None,
 ) -> None:
     reply = _thread_reply(row)
-    record = post_record_v5(
+    record = post_record_v6(
         event, part=0, embed=embed, reply=reply, offset=0, drop_link_to=drop_link_to, reply_to=reply_header
     )
     if record is None:
@@ -384,7 +488,7 @@ async def _delete_and_republish(
     for index in range(len(parts)):
         reply = {"root": root_ref, "parent": parent_ref} if parent_ref is not None else None
         part_embed = embed if index == 0 else None
-        record = post_record_v5(
+        record = post_record_v6(
             event, part=index, embed=part_embed, reply=reply, offset=0, drop_link_to=drop_link_to,
             reply_to=reply_header,
         )

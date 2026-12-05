@@ -234,6 +234,12 @@ A quote is often adversarial, so `always` means making a room for a stranger jus
 
 The "you reposted" card the bot leaves in a user's Profile Room carries an MSC4144 per-message profile, so it shows as the user's own action. Ignored by clients that don't know MSC4144.
 
+#### `bridge.repost_reaction_grace_seconds`
+
+**Default:** `3`. A number from `0` to `10`.
+
+How long a 🔁 reaction waits before it reposts. MSC4501 clients react 🔁 to a post they repost or quote and also post a repost record in the Profile Room; when that record arrives within the wait, only it goes out (a quote-post for a quote), so the post is reposted or quoted once. `0` reposts at once.
+
 #### `bridge.set_msc4501_profile_room`
 
 **Default:** `false`

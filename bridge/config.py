@@ -94,6 +94,11 @@ class BridgeSection:
     # shows as the user's own action rather than the bot's. Additive, and
     # ignored by clients that don't know MSC4144; on by default.
     msc4144_per_message_profiles: bool = True
+    # How long a 🔁 reaction waits before reposting, in seconds (0 to 10).
+    # MSC4501 clients send one alongside the repost or quote record they
+    # post in the Profile Room; if that record arrives meanwhile, it alone
+    # goes out. 0: repost at once.
+    repost_reaction_grace_seconds: float = 3.0
     # Create chat rooms as Matrix direct messages (``is_direct``), so
     # clients file them under "People" with the other account. Off by
     # default: a chat room is then an ordinary room. Only turn on where
@@ -445,6 +450,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         use_msc4501_content_inline=bool(bridge_raw.get("use_msc4501_content_inline", True)),
         quote_import_policy=quote_import_policy,
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
+        repost_reaction_grace_seconds=min(max(float(bridge_raw.get("repost_reaction_grace_seconds", 3)), 0.0), 10.0),
         chat_rooms_as_dms=bool(bridge_raw.get("chat_rooms_as_dms", False)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4503_external_handle=msc4503_external_handle,

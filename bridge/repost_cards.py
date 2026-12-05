@@ -13,10 +13,13 @@ becomes the following; so does one made by, or on behalf of, someone the
 owner allowed to post as the room's identity (``bridge.posters``):
 
 - a native repost, if what it reposts is a Bluesky post -- one in Matrix,
-  or one ``external_url`` links to on the web;
+  or one ``external_url`` links to on the web. For an MSC4501 quote
+  (``bridge.msc4501_records.classify``) it is a quote-post of it instead,
+  saying what the poster wrote, with the quote's own attachment;
 - otherwise a post of the owner's, as the Nostr bridge's: "🔁 reposted
   X's post:", the post's text, and "RT: <link>" to the original as the
-  last line (``repost_card_record_v4``). An image or video Bluesky can
+  last line (``repost_card_record_v5``), led by what the poster wrote
+  for a quote. An image or video Bluesky can
   show, from the card or the post it reposts, is embedded; without one, a
   link card to the original. A card made through a bridge's widget is
   often plain text, the media only in the relation's inline copy of the
@@ -44,16 +47,17 @@ from bridge.interactions import has_record_of
 from bridge.matrix_records import (
     POST_COLLECTION,
     external_url,
-    repost_card_record_v4,
+    repost_card_record_v5,
     repost_card_source,
     repost_relation,
 )
 from bridge.msc4501 import PER_MESSAGE_PROFILE_FIELD
+from bridge.msc4501_records import QUOTE, classify
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import find_linked_post, locate_post_by_event
 from bridge.post_mirroring import REPOST_COLLECTION
 from bridge.posters import is_poster
-from bridge.profile_posts import _build_embed, original_link
+from bridge.profile_posts import _build_embed, original_link, publish_event_as_posts
 from bridge.repository import Account
 from bridge.synapse_client import SynapseError
 from bridge.third_party import may_use_bridge
@@ -136,10 +140,14 @@ async def maybe_publish_repost_card(request: Request, event: dict) -> bool:
         return True  # a poster's, while the owner's access is taken away: parked
     if await repository.get_records_for_event(event_id):
         return True  # a transaction Synapse delivered twice
+    quote = classify(content).kind == QUOTE
     try:
         target = await locate_post_by_event(app, str(relation.get("room_id") or ""), str(relation.get("event_id") or ""))
         if target is not None:
-            await _repost(request, account, target.strong_ref(), event_id)
+            if quote:
+                await publish_event_as_posts(request, account, event, quote=target)
+            else:
+                await _repost(request, account, target.strong_ref(), event_id)
             return True
         link = external_url(event)
         kept_link = None
@@ -148,14 +156,17 @@ async def maybe_publish_repost_card(request: Request, event: dict) -> bool:
         if link is not None:
             linked = await find_linked_post(app, link)
             if linked is not None:
-                await _repost(request, account, linked[1], event_id)
+                if quote:
+                    await publish_event_as_posts(request, account, event, quote=linked[1])
+                else:
+                    await _repost(request, account, linked[1], event_id)
                 return True
         media = None
         message = await _media_message(request, event, relation)
         if message is not None:
             media = await _build_embed(request, account, message, native_only=True)
-        record = repost_card_record_v4(event, media=media, link=kept_link)
-        source = repost_card_source(room_id, event_id, media=media, link=kept_link, v=4)
+        record = repost_card_record_v5(event, media=media, link=kept_link)
+        source = repost_card_source(room_id, event_id, media=media, link=kept_link, v=5)
         if record is None:
             logger.info("Repost card %s has nothing to show (no address, media or text); not published", event_id)
             return True

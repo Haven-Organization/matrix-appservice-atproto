@@ -5,7 +5,11 @@ Same triggers as matrix-appservice-activitypub:
 - Reacting to a post with a thumbs up -- in any skin tone -- likes it.
   (Bluesky has no other reactions, so other emoji stay Matrix-only.)
 - Reacting with 🔁 reposts it. So does the ``repost`` command sent as a
-  reply; with text after it, that makes a quote-post instead.
+  reply; with text after it, that makes a quote-post instead. MSC4501
+  clients react 🔁 to a post they repost or quote through a repost record
+  in the Profile Room too (``bridge.repost_cards``), so the reaction waits
+  ``bridge.repost_reaction_grace_seconds`` and reposts only if no such
+  repost or quote of the post by the same account went out meanwhile.
 - Replying to a post (a rich reply, or a message in its thread) publishes
   a reply to it.
 - Removing the reaction, or redacting the message, undoes each.
@@ -24,6 +28,7 @@ profile so it shows as the user's own action.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -39,8 +44,8 @@ from bridge.commands import (
     message_is_aside,
     notice,
 )
-from bridge.follows import now_timestamp
-from bridge.matrix_records import post_text
+from bridge.follows import now_timestamp, run_in_background
+from bridge.matrix_records import POST_COLLECTION, RECORD_EMBED_TYPE, RECORD_WITH_MEDIA_EMBED_TYPE, is_redacted, post_text
 from bridge.msc4501 import (
     PER_MESSAGE_PROFILE_FIELD,
     SOCIAL_BODY_FIELD,
@@ -54,7 +59,7 @@ from bridge.post_lookup import PostRef, locate_post_by_event
 from bridge.post_mirroring import REPOST_COLLECTION, at_uri_to_url, matrix_event_link
 from bridge.posters import posting_account
 from bridge.previews import build_preview_media_content, fetch_post_preview, quote_block, user_display
-from bridge.profile_posts import CARD_SOURCE_KEY, EVENT_CARD_KEY, publish_event_as_posts
+from bridge.profile_posts import CARD_SOURCE_KEY, EVENT_CARD_KEY, publish_event_as_posts, reply_twin_published
 from bridge.repository import Account
 from bridge.synapse_client import SynapseError
 
@@ -84,6 +89,25 @@ async def has_record_of(request: Request, account: Account, collection: str, sub
         if row.collection == collection:
             if ((json.loads(row.source).get("record") or {}).get("subject") or {}).get("uri") == subject_uri:
                 return True
+    return False
+
+
+async def has_quoted(request: Request, account: Account, subject_uri: str) -> bool:
+    """Whether ``account`` already has a post quoting ``subject_uri``. The
+    quote embed is kept in the post's source."""
+    for row in await request.app.state.repository.list_records(account.did):
+        if row.collection != POST_COLLECTION:
+            continue
+        try:
+            embed = json.loads(row.source).get("embed")
+        except (ValueError, AttributeError):
+            continue
+        if not isinstance(embed, dict):
+            continue
+        if embed.get("$type") == RECORD_WITH_MEDIA_EMBED_TYPE:
+            embed = embed.get("record") or {}
+        if embed.get("$type") == RECORD_EMBED_TYPE and (embed.get("record") or {}).get("uri") == subject_uri:
+            return True
     return False
 
 
@@ -246,10 +270,17 @@ async def maybe_handle_reaction(request: Request, event: dict) -> bool:
     if await repository.get_records_for_event(event_id):
         return True  # a transaction Synapse delivered twice
     pds = app.state.pds
+    if key == _REPOST_EMOJI:
+        grace = float(config.bridge.repost_reaction_grace_seconds)
+        if grace <= 0:
+            await _repost_for_reaction(request, account, target, event)
+        elif event_id not in _held_reactions:
+            # Not in the way of the rest of the transaction meanwhile.
+            _held_reactions.add(event_id)
+            run_in_background(app, _repost_after_grace(request, account, target, event, grace))
+        return True
     try:
-        if key == _REPOST_EMOJI:
-            await send_repost(request, account, target, source_event_id=event_id)
-        elif not await has_record_of(request, account, LIKE_COLLECTION, target.uri):
+        if not await has_record_of(request, account, LIKE_COLLECTION, target.uri):
             record = {"$type": LIKE_COLLECTION, "subject": target.strong_ref(), "createdAt": now_timestamp()}
             await pds.apply_writes(
                 account.did,
@@ -259,6 +290,44 @@ async def maybe_handle_reaction(request: Request, event: dict) -> bool:
     except PdsError as exc:
         logger.warning("Reaction %s by %s failed: %s", event_id, account.did, exc.message)
     return True
+
+
+# 🔁 reactions waiting out bridge.repost_reaction_grace_seconds.
+_held_reactions: set[str] = set()
+
+
+async def _repost_after_grace(request: Request, account: Account, target: PostRef, event: dict, grace: float) -> None:
+    try:
+        await asyncio.sleep(grace)
+        # Taken back meanwhile: nothing to undo later, so nothing to do.
+        try:
+            current = await request.app.state.synapse.get_event(
+                event["room_id"], event["event_id"], as_user_id=bot_mxid(request.app.state.config)
+            )
+        except SynapseError:
+            current = event
+        if current is None or is_redacted(current):
+            return
+        await _repost_for_reaction(request, account, target, event)
+    except Exception:
+        logger.exception("Reposting for reaction %s failed", event.get("event_id"))
+    finally:
+        _held_reactions.discard(event["event_id"])
+
+
+async def _repost_for_reaction(request: Request, account: Account, target: PostRef, event: dict) -> None:
+    """Repost ``target`` for a 🔁 reaction, unless the account reposted or
+    quoted it already (an MSC4501 client's record, or the reaction twice)."""
+    event_id = event["event_id"]
+    if await request.app.state.repository.get_records_for_event(event_id):
+        return
+    if await has_quoted(request, account, target.uri):
+        logger.info("%s already quoted %s; reaction %s not reposted", account.did, target.uri, event_id)
+        return
+    try:
+        await send_repost(request, account, target, source_event_id=event_id)
+    except PdsError as exc:
+        logger.warning("Reaction %s by %s failed: %s", event_id, account.did, exc.message)
 
 
 def _reply_target(content: dict) -> str | None:
@@ -306,6 +375,8 @@ async def maybe_publish_reply(request: Request, event: dict) -> bool:
         return True
     if await repository.get_records_for_event(event_id):
         return True  # a transaction Synapse delivered twice
+    if await reply_twin_published(request, account, target.uri, event):
+        return True  # an MSC4501 client's cross-posted copy of this reply went out first
     await publish_event_as_posts(request, account, event, reply_to=target)
     return True
 
