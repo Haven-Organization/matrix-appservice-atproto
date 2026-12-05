@@ -259,7 +259,7 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
     else:
         handle = f"{label_for_localpart(localpart)}.{server}"
     return {
-        "access": "eligible" if local else "none", "handle": f"@{handle}", "problem": problem, "custom": False,
+        "access": "eligible" if local else "none", "handle": f"@{handle}", "problem": problem, "custom": local,
         "display_name": (await _display_name(request, user) if local else None) or localpart,
     }
 

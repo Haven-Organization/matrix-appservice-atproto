@@ -1014,11 +1014,40 @@ PAGE = Page(build_page(r"""<!doctype html>
     }, options)));
   }
 
+  function openCustomProfile() {
+    const body = modalBody("Choose another name");
+    const error = errorBox();
+    const input = el("input", { type: "text", placeholder: "name" });
+    const create = primaryButton("Create Profile", (e) => {
+      if (!input.value.trim()) { error.show("Choose a name first."); return; }
+      error.hide();
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      api("/widget/api/create_profile", { method: "POST", body: { custom_id: input.value.trim() } })
+        .then((data) => {
+          if (!data.created) { error.show((data.messages || []).join(" ") || "Couldn't create a profile."); return; }
+          toast("Profile created.", true);
+          closeModal();
+          return loadContext();
+        })
+        .catch((err) => error.show(err.message))
+        .finally(() => { btn.disabled = false; });
+    });
+    body.appendChild(el("div", { class: "sub", text: "Letters, numbers and hyphens. Your handle will be @name." + ctx.domain + ", registered publicly and permanently." }));
+    body.appendChild(el("div", { class: "row" }, [input]));
+    body.appendChild(error);
+    body.appendChild(modalActions([plainButton("Cancel", closeModal), create]));
+    openModal(body);
+    setTimeout(() => input.focus(), 0);
+  }
+
+  // A bridge new enough for it (ctx.profile.create_v2): name, room, sync and
+  // looks in one dialog. With an identity already, only its room is made.
   function renderOwnProfileTab(app) {
     if (!ctx.can_import) {
       renderNoProfile(app, { onDefault: withConfirm(
         ctx.has_profile ? "Create your Profile Room?" : "Create your Bluesky identity? It is registered publicly and permanently.",
-        (btn) => doAction("/widget/api/create_profile", {}, btn)) });
+        (btn) => doAction("/widget/api/create_profile", {}, btn)), onCustom: openCustomProfile });
       return;
     }
     const page = bleedPage(null);
