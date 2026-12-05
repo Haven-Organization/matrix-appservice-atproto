@@ -454,6 +454,158 @@ def test_a_grant_is_capped_by_this_bots_and_the_owners_level_and_never_lowers(en
     assert levels(env)[SIBLING] == 95 and env.synapse.sent == []
 
 
+# one grant between sibling bridges sharing the room
+
+BOT2 = "@bluesky2:example.org"
+CREATOR = "@zbot:example.org"
+_real_sleep = asyncio.sleep
+
+
+def shared_by_two(env, monkeypatch, *, extra_levels=None, bot2_member="join", v12_creator=None):
+    """The Profile Room also run by a second bridge (bot BOT2), the sibling
+    bot joined; returns that bridge's app."""
+    monkeypatch.setattr(sync, "SIBLING_GRANT_FALLBACK_SECONDS", 0)
+    env.released, env.senders = False, []
+
+    async def held(seconds):
+        # The fallback's wait: held until _settle, so it can't race the leader.
+        env.sleeps.append(seconds)
+        while not env.released:
+            await _real_sleep(0)
+
+    monkeypatch.setattr(sync.asyncio, "sleep", held)
+    send = env.synapse.send_state_event
+
+    async def recorded(room_id, event_type, content, *, as_user_id, state_key=""):
+        await send(room_id, event_type, content, as_user_id=as_user_id, state_key=state_key)
+        if event_type == "m.room.power_levels":
+            env.senders.append(as_user_id)
+
+    env.synapse.send_state_event = recorded
+    grant_room(env, events={"m.room.avatar": 60})
+    config = env.app.state.config
+    env.app.state.config = dataclasses.replace(
+        config, appservice=dataclasses.replace(config.appservice, other_bot_users=(SIBLING, BOT2, CREATOR)),
+    )
+    levels(env).update({BOT2: 100, **(extra_levels or {})})
+    env.synapse.put(ROOM, "m.room.member", {"membership": "join"}, state_key=SIBLING, sender=SIBLING)
+    if bot2_member:
+        env.synapse.put(ROOM, "m.room.member", {"membership": bot2_member}, state_key=BOT2, sender=BOT2)
+    if v12_creator:
+        env.synapse.put(ROOM, "m.room.create", {"room_version": "12"}, sender=v12_creator)
+        env.synapse.put(ROOM, "m.room.member", {"membership": "join"}, state_key=v12_creator, sender=v12_creator)
+    repository = SqliteBridgeRepository(":memory:")
+
+    async def seed():
+        await repository.create_account(make_account())
+        await repository.set_profile_room(DID, ROOM)
+
+    run(seed())
+    other = env.app.state.config
+    return SimpleNamespace(state=SimpleNamespace(
+        config=dataclasses.replace(other, appservice=dataclasses.replace(
+            other.appservice, bot_localpart="bluesky2", other_bot_users=(SIBLING, BOT, CREATOR))),
+        repository=repository, synapse=env.synapse, background_tasks=set(),
+    ))
+
+
+def power_sends(env):
+    return list(env.senders)
+
+
+async def _settle(env):
+    env.released = True
+    while sync._fallbacks:
+        await asyncio.gather(*list(sync._fallbacks.values()))
+        await _real_sleep(0)
+
+
+def both_bridges_see_the_join(env, other_app):
+    async def go():
+        results = await asyncio.gather(
+            sync.maybe_grant_sibling_power(env.app, join(SIBLING, inviter=OWNER)),
+            sync.maybe_grant_sibling_power(other_app, join(SIBLING, inviter=OWNER)),
+        )
+        immediate = len(power_sends(env))
+        await _settle(env)
+        return results, immediate
+
+    return run(go())
+
+
+def test_of_two_bridges_sharing_the_room_only_the_leader_grants(env, monkeypatch):
+    other_app = shared_by_two(env, monkeypatch)
+    env.synapse.sent.clear()
+    results, immediate = both_bridges_see_the_join(env, other_app)
+    assert results == [True, True]
+    # Same level: the lower MXID ("@bluesky2" < "@bluesky:") leads; the other's fallback finds it done.
+    assert immediate == 1 and len(power_sends(env)) == 1
+    assert power_sends(env)[0] == BOT2 and levels(env)[SIBLING] == 60
+
+
+def test_the_higher_level_leads(env, monkeypatch):
+    other_app = shared_by_two(env, monkeypatch, extra_levels={BOT2: 90})
+    env.synapse.sent.clear()
+    both_bridges_see_the_join(env, other_app)
+    assert len(power_sends(env)) == 1 and power_sends(env)[0] == BOT
+
+
+def test_when_the_leader_does_nothing_the_fallback_grants_after_the_delay(env, monkeypatch):
+    shared_by_two(env, monkeypatch)
+    monkeypatch.setattr(sync, "SIBLING_GRANT_FALLBACK_SECONDS", 0.5)
+    env.synapse.sent.clear()
+
+    async def go():
+        await sync.maybe_grant_sibling_power(env.app, join(SIBLING, inviter=OWNER))
+        await sync.maybe_grant_sibling_power(env.app, join(SIBLING, inviter=OWNER))
+        immediate, pending = len(power_sends(env)), len(sync._fallbacks)
+        await _settle(env)
+        return immediate, pending
+
+    assert run(go()) == (0, 1)  # nothing at once, one fallback per (room, joiner)
+    assert env.sleeps == [0.5]
+    assert len(power_sends(env)) == 1 and power_sends(env)[0] == BOT and levels(env)[SIBLING] == 60
+
+
+def test_a_sibling_bot_not_in_the_room_is_no_candidate(env, monkeypatch):
+    shared_by_two(env, monkeypatch, bot2_member="invite")
+    env.synapse.sent.clear()
+
+    async def go():
+        await sync.maybe_grant_sibling_power(env.app, join(SIBLING, inviter=OWNER))
+        return len(power_sends(env)), len(sync._fallbacks)
+
+    assert run(go()) == (1, 0)
+    assert env.sleeps == []
+
+
+def test_a_room_v12_creator_leads_whatever_the_levels(env, monkeypatch):
+    shared_by_two(env, monkeypatch, v12_creator=CREATOR)
+    env.synapse.sent.clear()
+
+    async def go():
+        state = await env.synapse.get_full_state(ROOM, as_user_id=BOT)
+        assert sync._grant_leader(state, [BOT, BOT2, CREATOR], SIBLING, OWNER) == CREATOR
+        await sync.maybe_grant_sibling_power(env.app, join(SIBLING, inviter=OWNER))
+        assert power_sends(env) == [] and len(sync._fallbacks) == 1
+        levels(env)[SIBLING] = 60  # the creator's bridge grants meanwhile
+        await _settle(env)
+
+    run(go())
+    assert power_sends(env) == []  # the fallback found it done
+
+
+def test_a_joiner_with_enough_already_gets_nothing_from_anyone(env, monkeypatch):
+    other_app = shared_by_two(env, monkeypatch, extra_levels={SIBLING: 60})
+    env.synapse.sent.clear()
+    both_bridges_see_the_join(env, other_app)
+    assert power_sends(env) == [] and env.sleeps == []
+
+
+def test_the_fallback_fits_in_the_joining_bridges_wait():
+    assert sync.SIBLING_GRANT_FALLBACK_SECONDS + 2 * sync.SIBLING_GRANT_POLL_SECONDS < sync.SIBLING_GRANT_WAIT_SECONDS
+
+
 def test_waiting_for_a_siblings_grant(env, monkeypatch):
     grant_room(env, bot_level=0, sibling_level=100)
     env.synapse.put(ROOM, "m.room.member", {"membership": "join"}, state_key=SIBLING, sender=SIBLING)
