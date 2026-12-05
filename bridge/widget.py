@@ -29,6 +29,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+from bridge.additional_domains import is_local_server
 from bridge.admins import is_admin
 from bridge.backstage_space import ACCOUNT_DATA_TYPE as BACKSTAGE_ACCOUNT_DATA_TYPE, ensure_backstage_space
 from bridge.bridge_settings import (
@@ -66,7 +67,7 @@ from bridge.post_mirroring import import_post
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space, replace_user_space
 from bridge.synapse_client import SynapseError
-from bridge.third_party import may_use_bridge
+from bridge.third_party import is_local_user, local_servers_text, may_use_bridge
 from bridge import widget_outsiders, widget_prefs
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
@@ -97,7 +98,7 @@ async def require_local_user(request: Request) -> None:
     # Without a session, refused by the route itself.
     if entry is None or path == "/widget/api/delete_profile" or await may_use_bridge(request.app, entry[0]):
         return
-    raise HTTPException(403, f"This is only for users of {request.app.state.config.synapse.server_name}.")
+    raise HTTPException(403, f"This is only for users of {local_servers_text(request.app.state.config)}.")
 
 
 # About the room they name, which the user chose.
@@ -205,17 +206,19 @@ async def widget_session(request: Request) -> JSONResponse:
     if not isinstance(access_token, str) or not access_token or not isinstance(server_name, str):
         raise HTTPException(400, "access_token and matrix_server_name are required")
     config = request.app.state.config
-    outsider = server_name != config.synapse.server_name
+    # Any name of this homeserver (bridge.additional_domains) is checked
+    # with the homeserver itself, as the primary one is.
+    outsider = not is_local_server(config, server_name)
     if not outsider:
         user = await request.app.state.synapse.verify_openid_token(access_token)
-        if user is None or user.split(":", 1)[-1] != config.synapse.server_name:
+        if user is None or not is_local_user(config, user):
             raise HTTPException(403, "Could not verify who you are with the homeserver.")
     elif config.bridge.widget_other_homeservers:
         user = await widget_outsiders.verify(request, server_name, access_token)
         # Someone with a grant is a user of the bridge like a local one.
         outsider = not await may_use_bridge(request.app, user)
     else:
-        raise HTTPException(403, f"This widget only works for accounts on {config.synapse.server_name}.")
+        raise HTTPException(403, f"This widget only works for accounts on {local_servers_text(config)}.")
     return JSONResponse({
         "session_id": _new_session(user, outsider=outsider), "matrix_user_id": user, "outsider": outsider,
         "api": API_VERSION, "api_min": API_MIN,

@@ -63,7 +63,7 @@ from bridge.spaces import add_room_to_space
 from bridge.repository import Account, RemoteAccount
 from bridge.room_widget import add_bridge_widget
 from bridge.synapse_client import SynapseError
-from bridge.third_party import is_third_party, may_use_bridge, resolve_third_party_tier
+from bridge.third_party import is_third_party, local_servers_text, may_use_bridge, resolve_third_party_tier
 from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
@@ -357,7 +357,7 @@ async def _third_party_refused(request: Request, *, sender: str, room_id: str, k
         return True
     if await resolve_third_party_tier(request.app, sender) != "full":
         logger.info("Ignoring a command from %s, who isn't on this homeserver or allowed", sender)
-        await notice(request, room_id, f"Commands are only available to users on {config.synapse.server_name}.")
+        await notice(request, room_id, f"Commands are only available to users on {local_servers_text(config)}.")
         return True
     return False
 

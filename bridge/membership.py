@@ -25,7 +25,7 @@ from bridge.spaces import (
     remove_room_from_space,
 )
 from bridge.synapse_client import SynapseError
-from bridge.third_party import may_use_bridge
+from bridge.third_party import is_local_user, may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
             logger.warning("Could not let %s into %s", knocker, room_id, exc_info=True)
         return True
     if (
-        knocker.split(":", 1)[-1] != config.synapse.server_name
+        not is_local_user(config, knocker)
         and not config.bridge.accept_federated_knocks
         and not await may_use_bridge(request.app, knocker)
     ):

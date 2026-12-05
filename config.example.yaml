@@ -37,6 +37,10 @@ bridge:
   #     # that server's users. See INSTALL.md, "Handles on more domains".
   #     as_token: "as_replace_me_too"
   #     hs_token: "hs_replace_me_too"
+  #     # Whether matrix_server_name is another name of this same homeserver,
+  #     # making its users local users who need no grant. Default: true with
+  #     # a bot's tokens, else false.
+  #     same_homeserver: true
 
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1

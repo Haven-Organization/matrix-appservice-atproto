@@ -25,6 +25,7 @@ from bridge.admins import is_admin
 from bridge.commands import notice
 from bridge.danger import _warn
 from bridge.domains import refresh_grant_domains
+from bridge.third_party import local_servers_text
 
 RULE_TYPES = ("mxid", "homeserver")
 ALLOW_HOMESERVER_ACTION = "allow_homeserver"
@@ -198,7 +199,7 @@ async def handle_allowed(request: Request, *, sender: str, room_id: str) -> None
     if not grants:
         await notice(
             request, room_id, f"No third-party access grants (bridge.third_party_access is {switch}): only users of "
-            f"{config.synapse.server_name} may use the bridge."
+            f"{local_servers_text(config)} may use the bridge."
         )
         return
     lines = [f"Third-party access is {switch}.", ""]

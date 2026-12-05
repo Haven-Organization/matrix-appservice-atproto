@@ -18,14 +18,18 @@ a change takes effect at once. Taking a grant away never deletes
 anything: the identities stay, parked (nothing they do goes out), until
 access is granted again or their owner deletes them.
 
-Users of a homeserver an additional domain is for (``bridge.domains``)
-are users of another homeserver like any other here: they need a grant
-too, and their handles are then on that domain.
+Users of an additional domain's ``matrix_server_name`` that is another
+name of the bridge's own homeserver (its ``same_homeserver``, see
+``bridge.additional_domains``) are local users like the primary server's.
+Those of one that isn't are users of another homeserver like any other
+here: they need a grant too, and their handles are then on that domain.
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI
+
+from bridge.additional_domains import is_local_server, local_server_names
 
 
 def homeserver_of(mxid: str) -> str:
@@ -33,9 +37,23 @@ def homeserver_of(mxid: str) -> str:
     return mxid.split(":", 1)[1].lower() if ":" in mxid else ""
 
 
+def is_local_user(config, mxid: str) -> bool:
+    """A user of the bridge's own homeserver, under any of its names."""
+    return is_local_server(config, homeserver_of(mxid))
+
+
 def is_third_party(config, mxid: str) -> bool:
     """A user of another homeserver."""
-    return homeserver_of(mxid) != config.synapse.server_name.lower()
+    return not is_local_user(config, mxid)
+
+
+def local_servers_text(config) -> str:
+    """The local server names for a message, the primary first:
+    ``example.org`` or ``example.org and example.com``."""
+    primary = config.synapse.server_name.lower()
+    others = sorted(local_server_names(primary, getattr(getattr(config, "bridge", None), "additional_domains", ())) - {primary})
+    names = [primary, *others]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 async def resolve_third_party_tier(app: FastAPI, mxid: str) -> str | None:

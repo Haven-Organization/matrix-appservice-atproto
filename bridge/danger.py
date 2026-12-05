@@ -45,7 +45,7 @@ from bridge.repository import Account, RemoteAccount
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space, remove_room_from_space
 from bridge.synapse_client import SynapseError
-from bridge.third_party import may_use_bridge
+from bridge.third_party import is_local_user, may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +199,7 @@ async def _local_members(request: Request, room_id: str) -> list[str]:
         members = await request.app.state.synapse.get_joined_members(room_id, as_user_id=bot_mxid(config))
     except SynapseError:
         return []
-    return [m for m in members if not is_bot_user(config, m) and m.endswith(f":{config.synapse.server_name}")]
+    return [m for m in members if not is_bot_user(config, m) and is_local_user(config, m)]
 
 
 async def _shared_with_other_bridges(request: Request, room_id: str) -> bool:
