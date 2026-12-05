@@ -393,6 +393,14 @@ async def _adopt(request: Request, user: str, wanted: NewProfile, label: str) ->
         },
     )
     handle = app.state.pds.handle_of(account)
+    # Said in the room too, as the other bridges do when they adopt a room.
+    try:
+        await app.state.synapse.send_message_event(room_id, {
+            "msgtype": "m.notice",
+            "body": f"This is now the Profile Room of @{handle}. What you post here is published on Bluesky.",
+        }, as_user_id=bot)
+    except SynapseError:
+        logger.info("Could not say in %s that it is now a Profile Room", room_id, exc_info=True)
     message = f"Created your Bluesky identity {handle}. That room is now its Profile Room."
     message += _left_out(applied, "there")
     logger.info("%s adopted %s as the Profile Room of %s", user, room_id, account.did)

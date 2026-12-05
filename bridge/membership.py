@@ -8,7 +8,6 @@ the room back out of the space.
 
 from __future__ import annotations
 
-import html
 import logging
 
 from fastapi import Request
@@ -40,54 +39,15 @@ async def _welcome_to_profile_room(request: Request, *, room_id: str, joined_use
     notifications_name = config.bridge.notifications_room_name
     space_room_id = await request.app.state.repository.get_user_space(joined_user)
 
-    # Nested under one bullet: these are all facets of the same idea
-    # ("this room IS your profile"), not separate tips.
-    profile_points = [
-        "Anything you post here (that isn't a bot command) goes out as a post -- text, images, video and files.",
-        "This room's name is your display name.",
-        "This room's avatar is your avatar.",
-        "This room's topic is your bio.",
-        f'Use "{p}banner mxc://server/mediaid" to set your profile\'s banner image.',
-    ]
-    profile_points_html = [html.escape(point) for point in profile_points[:-1]] + [
-        f"Use <code>{html.escape(p)}banner mxc://server/mediaid</code> to set your profile's banner image."
-    ]
-    notifications_point = (
-        f'I\'ve also invited you to "{notifications_name}" -- accept it to get notified there of '
-        f"{NOTIFIED_EVENTS} (kept separate from this room so anyone else you've invited in here can't see them)."
-    )
-    plain_bullets = [
-        "This room IS your Bluesky profile:\n" + "\n".join(f"  - {point}" for point in profile_points),
-        f'Use "{p}follow handle.example.com" to start following Bluesky accounts.',
-        notifications_point,
-    ]
-    html_bullets = [
-        "This room IS your Bluesky profile:<ul>" + "".join(f"<li>{point}</li>" for point in profile_points_html) + "</ul>",
-        f"Use <code>{html.escape(p)}follow handle.example.com</code> to start following Bluesky accounts.",
-        html.escape(notifications_point),
-    ]
-    if space_room_id:
-        link = f"https://matrix.to/#/{space_room_id}?via={config.synapse.server_name}"
-        plain_bullets.append(
-            f"Your {space_name} space ({link}) keeps this room and every account you follow together automatically."
-        )
-        # A matrix.to room link renders as a pill showing the room's OWN
-        # name, so "space" has to sit outside the tag or it is swallowed.
-        html_bullets.append(
-            f'Your <a href="{html.escape(link, quote=True)}">{html.escape(space_name)}</a> space keeps this room '
-            "and every account you follow together automatically."
-        )
-    plain_bullets.append(f'Use "{p}help" to see everything else I can do.')
-    html_bullets.append(f"Use <code>{html.escape(p)}help</code> to see everything else I can do.")
+    from bridge.profile_welcome import Welcome, welcome_content
 
-    content = {
-        "msgtype": "m.text",
-        "body": "Welcome to Bluesky!\n" + "\n".join(f"- {bullet}" for bullet in plain_bullets),
-        "format": "org.matrix.custom.html",
-        "formatted_body": "<p><strong>Welcome to Bluesky!</strong></p><ul>"
-        + "".join(f"<li>{bullet}</li>" for bullet in html_bullets)
-        + "</ul>",
-    }
+    space_link = f"https://matrix.to/#/{space_room_id}?via={config.synapse.server_name}" if space_room_id else ""
+    content = welcome_content(Welcome(
+        place="Bluesky", network="Bluesky", browse="Bluesky", prefix=p,
+        follow_example="handle.example.com", import_example="<bsky.app post link>",
+        notified=NOTIFIED_EVENTS, notifications_name=notifications_name,
+        banner_command=True, space_name=space_name, space_link=space_link,
+    ))
     try:
         await request.app.state.synapse.send_message_event(room_id, content, as_user_id=bot_mxid(config))
     except SynapseError:
