@@ -16,6 +16,7 @@ Setting the bridge up, natively or in Docker. Because every user's handle is its
 - [Handles](#handles)
   - [Handles under their own subdomain](#handles-under-their-own-subdomain)
   - [Handles on more domains](#handles-on-more-domains)
+- [Letting apps find the bridge](#letting-apps-find-the-bridge)
 - [Things to know before going live](#things-to-know-before-going-live)
 
 ## Requirements
@@ -286,6 +287,23 @@ If the homeserver serves the additional domain's `matrix_server_name` too, its u
 
 3. The primary registration's user regexes must be pinned to the primary server name, so they no longer match the new bot: `'@at_.*:example\.org'` and `'@bluesky:example\.org'`. Regenerate it with `python -m bridge.appservice` once the tokens are in config.yaml, which pins them.
 4. List the new file in `app_service_config_files` too, and tell the homeserver which of its server names the registration belongs to, with whatever key it uses to place a registration on one of its other server names (e.g. `synaxis_server_name: example.com`; a homeserver serving a single server name can't host this bot). Then restart the homeserver and the bridge.
+
+## Letting apps find the bridge
+
+An app that ships this bridge's widget (see `python -m bridge.widget_export`) lets someone without a bridge sign in to one: their own homeserver's, one the app suggests, or any address they type. To be found by your server's address alone, list the bridge in your homeserver's `/.well-known/matrix/client`, which homeservers already serve to apps with CORS open, under `software.haven.bridges`, keyed `atproto`. One address then finds all three of these bridges:
+
+```json
+{
+  "m.homeserver": {"base_url": "https://matrix.example.org"},
+  "software.haven.bridges": {
+    "activitypub": "https://bridge.example.org",
+    "atproto": "https://pds.example.org",
+    "nostr": "https://nostr.example.org"
+  }
+}
+```
+
+Each value is the address the bridge serves `/widget` at: its main one, or in an additional domain's own well-known that domain's `public_base_url`. Typing the bridge's own address also works: the widget checks that `/widget/bundle/manifest.json` there names a Bluesky bridge (`"bridge": "atproto"`).
 
 ## Things to know before going live
 
