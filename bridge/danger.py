@@ -549,7 +549,7 @@ async def _execute_replace_room(request: Request, *, sender: str, room_id: str, 
             if creator != bot:
                 await record_room(app, new_room_id, creator)
             await repository.set_notifications_room(owner, new_room_id)
-            await add_bridge_widget(app, new_room_id)
+            await add_bridge_widget(app, new_room_id, owner)
             await remove_room_from_space(app, owner, old_room_id)
             await add_room_to_space(app, owner, new_room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER)
     except SynapseError:

@@ -95,5 +95,5 @@ async def create_profile_room(
         join_rule=app.state.config.bridge.local_profile_room_join_rule,
     )
     logger.info("Created Profile Room %s for %s", room_id, owner)
-    await add_bridge_widget(app, room_id)
+    await add_bridge_widget(app, room_id, owner)
     return await bind_profile_room(app, account, room_id)

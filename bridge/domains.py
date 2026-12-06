@@ -65,6 +65,12 @@ class HandleDomains:
         found = self._additional.get(self.split(label)[1])
         return found[0].public_base_url if found is not None else None
 
+    def base_url_for_user(self, mxid: str) -> str | None:
+        """The address of ``mxid``'s domain (``user_domain``) if it is an
+        additional one, else ``None`` (the primary's, ``bridge.public_base_url``)."""
+        found = self._additional.get(self.user_domain(mxid))
+        return found[0].public_base_url if found is not None else None
+
     @property
     def additional_base_urls(self) -> list[str]:
         """Every additional domain's PDS address."""

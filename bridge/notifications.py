@@ -136,7 +136,7 @@ async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | 
     if creator != _bot(app):
         await record_room(app, room_id, creator)
     await repository.set_notifications_room(matrix_user_id, room_id)
-    await add_bridge_widget(app, room_id)
+    await add_bridge_widget(app, room_id, matrix_user_id)
     await add_room_to_space(app, matrix_user_id, room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER)
     name = config.bridge.notifications_room_name
     explanation = WELCOME_EXPLANATION
