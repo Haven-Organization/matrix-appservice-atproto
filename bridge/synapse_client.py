@@ -367,11 +367,11 @@ class SynapseClient:
             "DELETE", f"/_matrix/client/v3/profile/{user_id}/{quote(key, safe='')}", as_user_id=user_id
         )
 
-    async def redact_event(self, room_id: str, event_id: str, *, as_user_id: str) -> None:
+    async def redact_event(self, room_id: str, event_id: str, *, as_user_id: str, reason: str | None = None) -> None:
         await self._request(
             "PUT",
             f"/_matrix/client/v3/rooms/{room_id}/redact/{event_id}/{uuid.uuid4().hex}",
-            json_body={},
+            json_body={"reason": reason} if reason else {},
             as_user_id=as_user_id, room_id=room_id,
         )
 

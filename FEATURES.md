@@ -45,7 +45,7 @@ Going the other way, a like or repost made on Bluesky of a post that is in Matri
 - A repost appears as one message, "🔁 reposted *author*'s post:" above the original's content, with "post" linking to the original in Matrix. If the original isn't in Matrix yet it is imported into its author's own room first (nobody is invited there). If the original is an image or video, the repost message is that same image or video with the text as its caption. Liking or replying to it acts on the original.
 - A quote-post ends with "🔁 reposted *author*'s post" and a preview of the quoted post. If the quoted post has an image or video and the quote-post has no attachment of its own, the message is that image or video at preview size; if it has its own, the quoted one is shown inside the preview. Whether a quoted post that isn't in Matrix gets imported is set by `bridge.quote_import_policy`: `known` (default, only if its author already has a room here), `always`, or `never`; otherwise the line links to bsky.app.
 - Posts and reposts the live feed didn't deliver are picked up by a direct check of each followed account every `atproto.catchup_minutes` (default 5).
-- Deleting a post on Bluesky redacts it here.
+- Deleting a post on Bluesky redacts it here, as its author's ghost (or as the bot, if the ghost can't).
 - The account's **pinned post** is pinned in the room by its ghost, imported first if it isn't in Matrix yet. Pinning another post or unpinning on Bluesky moves or removes that pin; anything someone here pinned in the room stays pinned.
 - Media larger than `atproto.max_media_mb` isn't copied into Matrix; it is linked under "Attachments:" in the post's message instead.
 

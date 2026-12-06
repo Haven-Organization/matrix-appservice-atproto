@@ -35,7 +35,7 @@ from bridge.atproto.identity import RemoteIdentity, post_url, resolve_did
 from bridge.atproto.keys import SigningKey
 from bridge.atproto.service_auth import service_auth_token
 from bridge.matrix_records import MEDIA_MSGTYPES, media_filename, message_body, rich_parts
-from bridge.post_mirroring import render_text
+from bridge.post_mirroring import redact_as_ghost, render_text
 from bridge.ghost_ids import did_for_ghost, ghost_user_id
 from bridge.remote_accounts import ensure_ghost
 from bridge.repository import Account, ChatRoom, PublishedMedia
@@ -374,7 +374,7 @@ async def _mirror_incoming_reaction(app: FastAPI, account: Account, entry: dict[
             )
             await repository.set_value(key, event_id)
         elif not added and existing is not None:
-            await app.state.synapse.redact_event(target[0], existing, as_user_id=_bot(app))
+            await redact_as_ghost(app, target[0], existing, sender_did)
             await repository.delete_value(key)
     except SynapseError:
         logger.info("Could not mirror chat reaction on %s", message_id, exc_info=True)

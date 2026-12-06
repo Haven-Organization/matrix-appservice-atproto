@@ -48,6 +48,7 @@ from fastapi import FastAPI
 
 from bridge.atproto.identity import _PUBLIC_APPVIEW, fetch_public, get_blob, get_record, post_url, resolve_did
 from bridge.backstage_space import ensure_ghost_access
+from bridge.ghost_ids import ghost_user_id
 from bridge.matrix_records import POST_COLLECTION
 from bridge.msc4501 import (
     EXTERNAL_HANDLE_FIELD,
@@ -856,13 +857,29 @@ async def unmirror(app: FastAPI, uri: str) -> None:
         if mirrored is None:
             continue
         for event_id in mirrored.event_ids:
-            try:
-                # As the bot, which can redact anyone's events in the rooms
-                # it creates: these may be in a room other than the author's.
-                await app.state.synapse.redact_event(mirrored.room_id, event_id, as_user_id=_bot(app))
-            except SynapseError:
-                logger.warning("Could not redact %s in %s", event_id, mirrored.room_id, exc_info=True)
+            await redact_as_ghost(app, mirrored.room_id, event_id, did_of_record(uri))
         await repository.delete_mirrored_post(key)
+
+
+def did_of_record(record_uri: str) -> str:
+    """The DID in an ``at://`` record URI: the account whose record it is."""
+    return record_uri.removeprefix("at://").partition("/")[0]
+
+
+async def redact_as_ghost(app: FastAPI, room_id: str, event_id: str, did: str) -> None:
+    """Redact an event as the ghost of ``did``, the account that deleted
+    what it stands for on Bluesky, so the room shows them deleting it.
+    Falls back to the bot, which can redact anyone's events in the rooms it
+    creates, if the ghost can't (e.g. it has left that room)."""
+    senders = [ghost_user_id(app, did)] if did.startswith("did:") else []
+    senders.append(_bot(app))
+    for sender in senders:
+        try:
+            await app.state.synapse.redact_event(room_id, event_id, as_user_id=sender, reason="Deleted on Bluesky")
+            return
+        except SynapseError:
+            logger.info("Could not redact %s in %s as %s", event_id, room_id, sender, exc_info=True)
+    logger.warning("Could not redact %s in %s", event_id, room_id)
 
 
 async def unmirror_post(app: FastAPI, remote: RemoteAccount, rkey: str) -> None:

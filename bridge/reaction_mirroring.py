@@ -25,7 +25,7 @@ from fastapi import FastAPI
 
 from bridge.atproto.identity import resolve_did
 from bridge.post_lookup import locate_post_by_uri
-from bridge.post_mirroring import _bot, _ensure_ghost_in_room
+from bridge.post_mirroring import _ensure_ghost_in_room, did_of_record, redact_as_ghost
 from bridge.remote_accounts import ensure_ghost
 from bridge.synapse_client import SynapseError
 
@@ -75,8 +75,5 @@ async def unmirror_reaction(app: FastAPI, record_uri: str) -> None:
     if stored is None:
         return
     room_id, _, event_id = stored.partition("|")
-    try:
-        await app.state.synapse.redact_event(room_id, event_id, as_user_id=_bot(app))
-    except SynapseError:
-        logger.info("Could not redact mirrored reaction %s", event_id, exc_info=True)
+    await redact_as_ghost(app, room_id, event_id, did_of_record(record_uri))
     await repository.delete_value(_key(record_uri))
