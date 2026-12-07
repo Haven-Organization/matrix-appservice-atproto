@@ -106,6 +106,9 @@ def test_a_bundled_copy_may_call_the_api_from_elsewhere() -> None:
              "Access-Control-Request-Headers": "authorization,content-type"}
     answer = client.options("/widget/api/session", headers=asked)
     assert answer.status_code == 200 and answer.headers["access-control-allow-origin"] == "*"
+    # Chromium on the bridge's own network asks first (Private Network Access).
+    private = client.options("/widget/api/session", headers={**asked, "Access-Control-Request-Private-Network": "true"})
+    assert private.status_code == 200 and private.headers["access-control-allow-private-network"] == "true"
     assert "access-control-allow-origin" not in client.get("/widget", headers={"Origin": "https://app.example"}).headers
 
 
@@ -158,6 +161,9 @@ def test_a_bundled_copy_may_fetch_the_current_page_and_fonts_from_elsewhere() ->
     assert client.get(f"/widget/font/{font}", headers=origin).headers.get_list("access-control-allow-origin") == ["*"]
     asked = client.options("/widget/bundle/manifest.json", headers={**origin, "Access-Control-Request-Method": "GET"})
     assert asked.status_code == 200 and asked.headers["access-control-allow-origin"] == "*"
+    private = client.options("/widget/bundle/manifest.json", headers={
+        **origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Private-Network": "true"})
+    assert private.status_code == 200 and private.headers["access-control-allow-private-network"] == "true"
     page = client.get("/widget", headers=origin)
     assert "access-control-allow-origin" not in page.headers
     script = re.search(r"/widget/page/[0-9a-f]+\.js", page.text).group(0)
