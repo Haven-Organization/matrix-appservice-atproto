@@ -47,7 +47,10 @@ def local(env):
 
 
 def sign_in(env, server, user):
-    async def verify(token):
+    env.openid_hosts = []
+
+    async def verify(token, *, host=None):
+        env.openid_hosts.append(host)
         return user if token == "good" else None
 
     env.synapse.verify_openid_token = verify
@@ -125,10 +128,13 @@ def test_a_third_party_still_needs_a_grant(local):
 def test_widget_sign_in_on_another_name_of_this_homeserver(local):
     signed_in = sign_in(local, "example.com", CAROL).json()
     assert signed_in["matrix_user_id"] == CAROL and signed_in["outsider"] is False
+    # The homeserver is asked under the name the token was issued for.
+    assert local.openid_hosts == ["example.com"]
     profile = context(local, CAROL)["profile"]
     assert profile["access"] == "eligible" and profile["handle"] == "@carol.example.com" and profile["problem"] is None
     # The primary name works as before.
     assert sign_in(local, "example.org", ALICE).json()["outsider"] is False
+    assert local.openid_hosts == [None]
     # The homeserver must vouch for a user of one of its own names.
     assert sign_in(local, "example.com", DAVE).status_code == 403
 

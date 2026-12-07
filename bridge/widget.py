@@ -212,7 +212,9 @@ async def widget_session(request: Request) -> JSONResponse:
     # with the homeserver itself, as the primary one is.
     outsider = not is_local_server(config, server_name)
     if not outsider:
-        user = await request.app.state.synapse.verify_openid_token(access_token)
+        server = server_name.lower()
+        host = None if server == config.synapse.server_name.lower() else server
+        user = await request.app.state.synapse.verify_openid_token(access_token, host=host)
         if user is None or not is_local_user(config, user):
             raise HTTPException(403, "Could not verify who you are with the homeserver.")
     elif config.bridge.widget_other_homeservers:

@@ -520,15 +520,21 @@ class SynapseClient:
         chunk = result.get("chunk") or []
         return chunk[0].get("event_id") if chunk else None
 
-    async def verify_openid_token(self, access_token: str) -> str | None:
+    async def verify_openid_token(self, access_token: str, *, host: str | None = None) -> str | None:
         """The ``@user:server`` a Matrix OpenID token (what a widget gets
         from its client) belongs to, or ``None`` if it isn't valid. Asks
         this homeserver's own ``openid/userinfo`` endpoint, which needs no
         authentication of our own; only tokens for this homeserver's users
-        are ever checked, so no federation lookup is needed."""
+        are ever checked, so no federation lookup is needed.
+
+        ``host``: the server name the token was issued for, when it is
+        another name of this homeserver than the one ``base_url`` answers
+        as. A homeserver serving several names (Synaxis does) only knows a
+        token when asked under the name it was issued for."""
         try:
             response = await self._client.get(
-                "/_matrix/federation/v1/openid/userinfo", params={"access_token": access_token}
+                "/_matrix/federation/v1/openid/userinfo", params={"access_token": access_token},
+                headers={"Host": host} if host else None,
             )
         except httpx.HTTPError:
             return None
