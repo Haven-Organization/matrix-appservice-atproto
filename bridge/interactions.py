@@ -158,7 +158,7 @@ async def _post_card(
     quoted_plain, quoted_html = quote_block(preview_text)
     post_html = f'<a href="{html.escape(link, quote=True)}">post</a>'
     caption_html = f"<p>{html.escape(caption)}</p>" if caption else ""
-    formatted = f"{caption_html}<p>🔁 {reposter_html} reposted {author_html}'s {post_html}</p>{quoted_html}"
+    formatted = f"{caption_html}<p>🔁 {reposter_html} reposted {author_html}'s {post_html}:</p>{quoted_html}"
     plain = (f"{caption}\n\n" if caption else "") + f"🔁 reposted {author_name}'s post:"
     if quoted_plain:
         plain += f"\n{quoted_plain}"
