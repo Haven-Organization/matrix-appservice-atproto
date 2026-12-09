@@ -504,3 +504,18 @@ def test_describe_server_lists_the_domains_of_its_address(tmp_path):
     # The additional domain's own address is the PDS of its accounts.
     answer = client.get("/xrpc/com.atproto.server.describeServer", headers={"host": "bridge.example.com"}).json()
     assert answer["availableUserDomains"] == [".example.com"]
+
+
+def test_a_command_in_a_thread_is_answered_there(env):
+    content = {"msgtype": "m.text", "body": "]id", "m.relates_to": {
+        "rel_type": "m.thread", "event_id": "$root", "is_falling_back": True, "m.in_reply_to": {"event_id": "$root"}}}
+    event = {"type": "m.room.message", "sender": ALICE, "room_id": ROOM, "event_id": "$command", "content": content}
+    before = len(env.synapse.sent)
+    assert run(commands.maybe_handle_command(SimpleNamespace(app=env.app), event))
+    answers = [sent for _room, sent in env.synapse.sent[before:]]
+    assert answers and all(sent["m.relates_to"] == {"rel_type": "m.thread", "event_id": "$root", "is_falling_back": True,
+                                                    "m.in_reply_to": {"event_id": "$command"}} for sent in answers)
+    # Outside a thread, as before.
+    before = len(env.synapse.sent)
+    env.say(ALICE, "]id")
+    assert all("m.relates_to" not in sent for _room, sent in env.synapse.sent[before:])

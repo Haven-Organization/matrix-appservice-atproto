@@ -22,6 +22,7 @@ moving a command.
 
 from __future__ import annotations
 
+import contextvars
 import html
 import json
 import logging
@@ -183,6 +184,22 @@ def message_addresses_bot(content: dict, config: Any) -> bool:
     return _tags_bot(content, config) or _extract_prefixed_command(content, config) is not None
 
 
+# The thread of the command being handled: (room, thread root, the command).
+# The bot's answers go in it when the command was sent in one, as the other
+# bridges' do; background work the command starts keeps it too, since tasks
+# copy the context they're made in.
+_command_thread: contextvars.ContextVar[tuple[str, str, str] | None] = contextvars.ContextVar(
+    "command_thread", default=None)
+
+
+def _in_command_thread(room_id: str, content: dict[str, Any]) -> None:
+    thread = _command_thread.get()
+    if thread is None or thread[0] != room_id or "m.relates_to" in content:
+        return
+    content["m.relates_to"] = {"rel_type": "m.thread", "event_id": thread[1], "is_falling_back": True,
+                               "m.in_reply_to": {"event_id": thread[2]}}
+
+
 async def notice(request: Request, room_id: str, message: str, *, html_message: str | None = None) -> None:
     """Send an ``m.notice`` as the bot. ``message`` is always the plain-text
     form; ``html_message`` adds a formatted one."""
@@ -193,6 +210,7 @@ async def notice(request: Request, room_id: str, message: str, *, html_message: 
     if html_message is not None:
         content["format"] = "org.matrix.custom.html"
         content["formatted_body"] = html_message
+    _in_command_thread(room_id, content)
     try:
         await request.app.state.synapse.send_message_event(
             room_id, content, as_user_id=bot_mxid(request.app.state.config)
@@ -211,9 +229,21 @@ def _profile_url(handle: str) -> str:
 
 async def maybe_handle_command(request: Request, event: dict) -> bool:
     """Returns True if the message addressed the bot (and so is handled,
-    whether or not a recognized command was found in it)."""
+    whether or not a recognized command was found in it). A command sent
+    in a thread is answered in that thread."""
     if event.get("type") != "m.room.message":
         return False
+    relates = (event.get("content") or {}).get("m.relates_to") or {}
+    in_thread = relates.get("rel_type") == "m.thread" and isinstance(relates.get("event_id"), str)
+    token = _command_thread.set(
+        (event.get("room_id", ""), relates["event_id"], event.get("event_id", "")) if in_thread else None)
+    try:
+        return await _maybe_handle_command(request, event)
+    finally:
+        _command_thread.reset(token)
+
+
+async def _maybe_handle_command(request: Request, event: dict) -> bool:
     config = request.app.state.config
     content = event.get("content") or {}
     sender = event.get("sender", "")
@@ -589,6 +619,7 @@ async def _handle_help(request: Request, *, room_id: str, argument: str = "") ->
             rows,
         )
     content = {"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html", "formatted_body": formatted_body}
+    _in_command_thread(room_id, content)
     try:
         await request.app.state.synapse.send_message_event(room_id, content, as_user_id=bot_mxid(config))
     except SynapseError:
