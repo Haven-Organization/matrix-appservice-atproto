@@ -176,6 +176,8 @@ Following, chat and everyday commands.
 
 **Notes:** Read-only. An unrecognized section name falls back to the section overview.
 
+It lists only what you can use. Only bridge admins see the Admin section. A user of another homeserver sees only the commands they may run: with a grant and third-party access on, the same as a local user; otherwise just `]help`, `]posters`, `]delete profile`, and `]repost`/`]republish` in a room they may post from. A section with nothing left in it is left out, and asking for one you can't see gets the overview, as for an unknown section.
+
 ---
 
 ### `]follow handle.example.com`

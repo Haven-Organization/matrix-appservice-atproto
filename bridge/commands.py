@@ -271,12 +271,12 @@ async def _maybe_handle_command(request: Request, event: dict) -> bool:
         if residue.strip(" \t@:,"):
             await notice(request, room_id, f'Not sure what you mean -- try "{prefix}help" to see what I can do.')
         else:
-            await _handle_help(request, room_id=room_id)
+            await _handle_help(request, sender=sender, room_id=room_id)
         return True
     keyword, argument = parsed
 
     if keyword == "help":
-        await _handle_help(request, room_id=room_id, argument=argument)
+        await _handle_help(request, sender=sender, room_id=room_id, argument=argument)
         return True
 
     # Everything else creates or acts as an identity under this server's
@@ -369,32 +369,41 @@ async def _maybe_handle_command(request: Request, event: dict) -> bool:
 
 
 async def _third_party_refused(request: Request, *, sender: str, room_id: str, keyword: str, argument: str) -> bool:
-    """The command gate, as in the Nostr and ActivityPub bridges. Users of
-    this homeserver pass. A user of another homeserver needs third-party
-    access on and a grant (see ``bridge.third_party``). "delete profile" is
-    exempt: taking a grant away never deletes an identity, so its owner
-    must always be able to. True if refused (and told)."""
+    """The command gate, as in the Nostr and ActivityPub bridges (see
+    ``_third_party_refusal``). True if refused (and told)."""
+    refusal = await _third_party_refusal(request, sender=sender, room_id=room_id, keyword=keyword, argument=argument)
+    if refusal is None:
+        return False
+    logger.info("Ignoring a command from %s: %s", sender, refusal)
+    await notice(request, room_id, refusal)
+    return True
+
+
+async def _third_party_refusal(request: Request, *, sender: str, room_id: str, keyword: str, argument: str) -> str | None:
+    """Why the command gate refuses this command, or ``None`` if it passes.
+    Users of this homeserver pass. A user of another homeserver needs
+    third-party access on and a grant (see ``bridge.third_party``). "delete
+    profile" is exempt: taking a grant away never deletes an identity, so
+    its owner must always be able to. ``help`` uses it too, to list only
+    what the gate lets through."""
     config = request.app.state.config
     if not is_third_party(config, sender):
-        return False
+        return None
     if keyword == "delete" and argument.lower().split()[:1] == ["profile"]:
-        return False
+        return None
     if keyword == "posters" and argument.lower().split() in ([], ["list"]):
-        return False  # anyone in a Profile Room may see who may post there
+        return None  # anyone in a Profile Room may see who may post there
     if keyword in ("repost", "republish"):
         # An allowed poster acts as the room's identity, not their own.
         from bridge.posters import poster_room_account
 
         if await poster_room_account(request.app, sender, room_id) is not None:
-            return False
+            return None
     if not config.bridge.third_party_access:
-        await notice(request, room_id, "Third-party access is currently disabled.")
-        return True
+        return "Third-party access is currently disabled."
     if await resolve_third_party_tier(request.app, sender) != "full":
-        logger.info("Ignoring a command from %s, who isn't on this homeserver or allowed", sender)
-        await notice(request, room_id, f"Commands are only available to users on {local_servers_text(config)}.")
-        return True
-    return False
+        return f"Commands are only available to users on {local_servers_text(config)}."
+    return None
 
 
 async def _handle_set(request: Request, *, sender: str, room_id: str, argument: str) -> None:
@@ -587,16 +596,54 @@ def _render_help_table(intro: str, intro_html: str, commands: list[tuple[str, st
     return body, formatted_body
 
 
-async def _handle_help(request: Request, *, room_id: str, argument: str = "") -> None:
+_OPTIONAL_ARGUMENT_RE = re.compile(r"\[[^\]]*\]")
+
+
+async def _visible_help_sections(
+    request: Request, *, sender: str, room_id: str
+) -> dict[str, tuple[str, str, list[tuple[str, str]]]]:
+    """The ``help`` sections as ``sender`` may use them here. Admins see
+    every section. Everyone else loses the Admin section, all of whose
+    commands check ``is_admin``. A third party sees only the commands the
+    command gate (``_third_party_refusal``) lets them run, judged in their
+    bare form (optional ``[...]`` arguments left out), and a section left
+    with none is dropped."""
+    app = request.app
+    config = app.state.config
+    sections = _help_sections(config)
+    if await is_admin(app, sender):
+        return sections
+    del sections["admin"]
+    if not is_third_party(config, sender):
+        return sections
+    p = config.appservice.command_prefix
+    visible: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
+    for key, (name, blurb, commands) in sections.items():
+        kept = []
+        for command, description in commands:
+            keyword, _, argument = command.removeprefix(p).partition(" ")
+            argument = _OPTIONAL_ARGUMENT_RE.sub("", argument).strip()
+            if keyword == "help" or await _third_party_refusal(
+                request, sender=sender, room_id=room_id, keyword=keyword, argument=argument
+            ) is None:
+                kept.append((command, description))
+        if kept:
+            visible[key] = (name, blurb, kept)
+    return visible
+
+
+async def _handle_help(request: Request, *, sender: str, room_id: str, argument: str = "") -> None:
     """Sent as an ordinary ``m.text``, not ``m.notice``: someone asking
     what the bot can do should get an answer clients don't mute.
 
     Bare ``help`` (or an unknown section) lists the sections;
     ``help <section>`` shows that section's commands; ``help all`` shows
-    every section's commands in one table."""
+    every section's commands in one table. Only what ``sender`` may use
+    is listed (``_visible_help_sections``); a hidden section is answered
+    as an unknown one."""
     config = request.app.state.config
     p = config.appservice.command_prefix
-    sections = _help_sections(config)
+    sections = await _visible_help_sections(request, sender=sender, room_id=room_id)
     key = argument.strip().lower()
     intro = (
         f'Hi, I\'m the Bluesky bridge! Start a message with "{p}" to give me a command (e.g. "{p}help"). '
