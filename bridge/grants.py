@@ -188,6 +188,38 @@ async def handle_disallow(request: Request, *, sender: str, room_id: str, argume
     )
 
 
+async def handle_revoke(request: Request, *, sender: str, room_id: str, argument: str) -> None:
+    """Delete one grant row outright, whatever its tier: a user's grant
+    or ban, or a homeserver's grant. The widget's Revoke (and Unban) in
+    Admin > Access; unlike ``]disallow`` it never bans anyone. A user
+    whose own row goes falls back to their homeserver's grant, if any."""
+    app = request.app
+    if not await is_admin(app, sender):
+        await notice(request, room_id, "Only a bridge admin can manage third-party access.")
+        return
+    parsed = _parse(argument, "Revoke needs mxid @user:example.org or homeserver example.org.")
+    if isinstance(parsed, str):
+        await notice(request, room_id, parsed)
+        return
+    rule_type, value, _domain = parsed
+    repository = app.state.repository
+    existing = next(
+        (g for g in await repository.list_third_party_allows() if g.rule_type == rule_type and g.value == value), None
+    )
+    if existing is None:
+        await notice(request, room_id, f"There is no grant or ban for {value}.")
+        return
+    await repository.remove_third_party_allow(rule_type, value)
+    await refresh_grant_domains(app)
+    if existing.tier == "banned":
+        what = f"Lifted the ban on {value}. Their homeserver's grant, if any, applies to them again."
+    elif rule_type == "mxid":
+        what = f"Removed the grant for {value}. Their homeserver's grant, if any, still applies to them."
+    else:
+        what = f"Removed the homeserver grant for {value}."
+    await notice(request, room_id, f"{what} Identities already created stay.")
+
+
 async def handle_allowed(request: Request, *, sender: str, room_id: str) -> None:
     app = request.app
     config = app.state.config

@@ -1,6 +1,6 @@
 """The widget's identity switcher and its admin Access page
 (``/widget/api/identities``, ``/widget/api/create_profile`` with a handle,
-``/widget/api/admin/grants``, ``allow`` and ``disallow``), through the
+``/widget/api/admin/grants``, ``allow``, ``disallow`` and ``revoke``), through the
 same command code as ``]id``, ``]create profile`` and ``]allow``.
 
 Run with: python -m pytest tests
@@ -108,7 +108,7 @@ def test_a_user_of_the_additional_domain_sees_their_own_domain(web):
 
 def test_access_is_for_admins_only(web):
     assert web.client.get("/widget/api/admin/grants", headers=auth()).status_code == 403
-    for path in ("/widget/api/admin/allow", "/widget/api/admin/disallow"):
+    for path in ("/widget/api/admin/allow", "/widget/api/admin/disallow", "/widget/api/admin/revoke"):
         assert web.client.post(path, json={"rule_type": "mxid", "value": DAVE}, headers=auth()).status_code == 403
     assert not run(may_use_bridge(web.app, DAVE))
 
@@ -172,3 +172,44 @@ def test_a_homeserver_grant_is_confirmed_in_the_notifications_room(web):
                               headers=auth(ADMIN)).json()
     assert revoked["messages"][0].startswith("Removed the homeserver grant for matrix.org")
     assert not run(may_use_bridge(web.app, DAVE))
+
+
+def test_revoke_deletes_a_grant_or_ban_without_banning(web):
+    def grants():
+        return [(g["rule_type"], g["value"], g["tier"])
+                for g in web.client.get("/widget/api/admin/grants", headers=auth(ADMIN)).json()["grants"]]
+
+    def revoke(rule_type, value, user=ADMIN):
+        return web.client.post("/widget/api/admin/revoke", json={"rule_type": rule_type, "value": value}, headers=auth(user))
+
+    # Admins only, and nothing changes for anyone else asking.
+    web.client.post("/widget/api/admin/allow", json={"rule_type": "mxid", "value": DAVE}, headers=auth(ADMIN))
+    assert revoke("mxid", DAVE, user=ALICE).status_code == 403
+    assert grants() == [("mxid", DAVE, "full")]
+
+    # A user's full grant: removed, not turned into a ban.
+    revoked = revoke("mxid", DAVE).json()
+    assert revoked["messages"][0].startswith(f"Removed the grant for {DAVE}.")
+    assert grants() == [] and not run(may_use_bridge(web.app, DAVE))
+
+    # Disallow still bans, and a ban outranks the homeserver's grant.
+    run(web.repository.add_third_party_allow("homeserver", "matrix.org", "full", granted_by=ADMIN, now="2026-01-01T00:00:00+00:00"))
+    banned = web.client.post("/widget/api/admin/disallow", json={"rule_type": "mxid", "value": DAVE}, headers=auth(ADMIN)).json()
+    assert banned["messages"][0].startswith(f"Banned {DAVE}")
+    assert grants() == [("homeserver", "matrix.org", "full"), ("mxid", DAVE, "banned")]
+    assert not run(may_use_bridge(web.app, DAVE))
+
+    # Unban (the same route) deletes the ban, so the homeserver's grant applies again.
+    lifted = revoke("mxid", DAVE).json()
+    assert lifted["messages"][0].startswith(f"Lifted the ban on {DAVE}.")
+    assert grants() == [("homeserver", "matrix.org", "full")] and run(may_use_bridge(web.app, DAVE))
+
+    # A homeserver grant, named in any case.
+    gone = revoke("homeserver", "Matrix.org").json()
+    assert gone["messages"][0].startswith("Removed the homeserver grant for matrix.org.")
+    assert grants() == [] and not run(may_use_bridge(web.app, DAVE))
+
+    # Nothing to revoke, and bad input.
+    assert revoke("mxid", DAVE).json()["messages"] == [f"There is no grant or ban for {DAVE}."]
+    assert revoke("room", "!x:example.org").status_code == 400
+    assert "doesn't look like a valid MXID" in revoke("mxid", "dave").json()["messages"][0]

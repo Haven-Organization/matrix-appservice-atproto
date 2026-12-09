@@ -1516,10 +1516,10 @@ PAGE = Page(build_page(r"""<!doctype html>
         data.grants.forEach((g) => {
           const who = { rule_type: g.rule_type, value: g.value };
           const banned = g.tier === "banned";
-          let button;
-          if (banned) button = plainButton("Unban", (e) => grantAction("/widget/api/admin/allow", who, e.currentTarget));
-          else if (g.rule_type === "mxid") button = dangerButton("Ban", (e) => grantAction("/widget/api/admin/disallow", who, e.currentTarget));
-          else button = dangerButton("Revoke", (e) => grantAction("/widget/api/admin/disallow", who, e.currentTarget));
+          // Revoke (Unban on a ban) deletes the row outright (/admin/revoke),
+          // so the user falls back to their homeserver's grant, if any.
+          // Banning is the Disallow control's job.
+          const button = plainButton(banned ? "Unban" : "Revoke", (e) => grantAction("/widget/api/admin/revoke", who, e.currentTarget));
           list.appendChild(el("div", { class: "list-item" }, [
             el("div", { class: "meta" }, [
               el("div", { class: "name", text: g.rule_type + ": " + g.value }),
@@ -1534,7 +1534,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Third-party access" }),
-      el("div", { class: "sub", text: "Let a user or a whole homeserver use this bridge like a user of this server. A homeserver grant asks you to reply \"confirm\" in your notifications room first. Banning a user outranks their homeserver's grant." }),
+      el("div", { class: "sub", text: "Let a user or a whole homeserver use this bridge like a user of this server. A homeserver grant asks you to reply \"confirm\" in your notifications room first. Banning a user outranks their homeserver's grant. Revoke deletes a grant and Unban deletes a ban, so the user falls back to their homeserver's grant, if any; Disallow bans a user or removes a homeserver's grant." }),
       statusLine,
       el("div", { class: "row" }, [typeSelect, domainSelect]),
       el("div", { class: "row" }, [

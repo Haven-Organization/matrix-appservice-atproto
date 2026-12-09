@@ -967,7 +967,7 @@ async def widget_admin_grants(request: Request) -> JSONResponse:
 
 
 def _grant_argument(request: Request, body: dict[str, Any], *, with_domain: bool) -> str:
-    """What follows ``]allow``/``]disallow`` for this request."""
+    """What follows ``]allow``/``]disallow`` (or the revoke route) for this request."""
     rule_type, value = body.get("rule_type"), body.get("value")
     if rule_type not in grants.RULE_TYPES or not isinstance(value, str) or not value.strip() or len(value.split()) > 1:
         raise HTTPException(400, f"rule_type must be one of {', '.join(grants.RULE_TYPES)}, and a value is required.")
@@ -997,6 +997,15 @@ async def widget_admin_disallow(request: Request) -> JSONResponse:
     await _admin(request)
     body = await _json(request)
     return await _dispatch(request, "", grants.handle_disallow, argument=_grant_argument(request, body, with_domain=False))
+
+
+@router.post("/widget/api/admin/revoke")
+async def widget_admin_revoke(request: Request) -> JSONResponse:
+    """Deletes one grant row, whatever its tier (a ban too): the Access
+    list's Revoke and Unban. Never bans, unlike ``disallow``."""
+    await _admin(request)
+    body = await _json(request)
+    return await _dispatch(request, "", grants.handle_revoke, argument=_grant_argument(request, body, with_domain=False))
 
 
 @router.get("/widget/api/admin/identities")
