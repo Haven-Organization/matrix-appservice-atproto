@@ -20,6 +20,7 @@ Bridge admins can also change most settings without a restart from the room widg
 - [`bridge`](#bridge)
   - [Access and networking](#access-and-networking)
   - [Room access](#room-access)
+  - [Publishing videos](#publishing-videos)
   - [Chat rooms](#chat-rooms)
   - [MSC4501 and related proposals](#msc4501-and-related-proposals)
   - [Bot encryption](#bot-encryption)
@@ -199,6 +200,16 @@ An entry may also have a bot of its own: `as_token` and `hs_token` (both or neit
       # Optional, another name of this homeserver (see above):
       same_homeserver: true
 ```
+
+### Publishing videos
+
+#### `bridge.video_conversion_max_mb`
+
+**Default:** `10`. A number of megabytes; `0`, null or blank turns it off.
+
+Bluesky plays only MP4 video. A video you post in another format (WebM, QuickTime) that is no larger than this is converted to MP4 and published as a native video. A larger one, or one that can't be converted, is published as a link card to the file, and the bot says in the post's thread that people on Bluesky may not be able to watch it. Needs `ffmpeg` (with libx264).
+
+The bridges listed in [`encrypted_media.bridges`](#encrypted_mediabridges) share one converted copy: they take turns in that order, waiting [`wait_seconds`](#encrypted_mediawait_seconds) per place, and the one that converts announces the copy to the others with a `software.haven.converted_video` event related to the post. Each bridge remembers the copy, so the same video posted again isn't converted again.
 
 ### Chat rooms
 
@@ -496,6 +507,8 @@ An image or video forwarded out of an end-to-end encrypted room often keeps its 
 **Default:** `[]` (this bridge works alone)
 
 The bot MXIDs of the bridges that share decrypted copies, in the order they ask. Include this bridge's own bot. The first bridge in the list that wants to publish the post asks; each later one waits [`wait_seconds`](#encrypted_mediawait_seconds) per place in the list, then asks only if no bridge before it has asked or announced a copy. The bridge that asked decrypts the file, uploads it once, and announces it to the others with a `software.haven.decrypted_media` event related to the post (a type clients don't show). The others check the copy is exactly the sender's file (re-encrypting it with the key in the message must give the encrypted file's hash) before using it, so no bridge has to trust another.
+
+The same list and turns are used to share a video converted to MP4 (see [`bridge.video_conversion_max_mb`](#bridgevideo_conversion_max_mb)).
 
 Give every bridge the same list, e.g. `["@fediverse:example.org", "@bluesky:example.org", "@nostr:example.org"]`.
 

@@ -118,6 +118,9 @@ class BridgeSection:
     # post in the Profile Room; if that record arrives meanwhile, it alone
     # goes out. 0: repost at once.
     repost_reaction_grace_seconds: float = 3.0
+    # The largest video, in MB, converted to MP4 when Bluesky can't play
+    # its format (see bridge.converted_video). 0 turns conversion off.
+    video_conversion_max_mb: float = 10.0
     # Create chat rooms as Matrix direct messages (``is_direct``), so
     # clients file them under "People" with the other account. Off by
     # default: a chat room is then an ordinary room. Only turn on where
@@ -430,6 +433,20 @@ def _jetstream_urls(section: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
+def _video_conversion_max_mb(bridge_raw: dict) -> float:
+    """``bridge.video_conversion_max_mb``: 0, null or blank turn it off."""
+    value = bridge_raw.get("video_conversion_max_mb", 10)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return 0.0
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("bridge.video_conversion_max_mb must be a number") from exc
+    if parsed < 0:
+        raise ConfigError("bridge.video_conversion_max_mb must not be negative")
+    return parsed
+
+
 def _additional_domains(bridge_raw: dict[str, Any], primary_domain: str, primary_base_url: str) -> tuple[AdditionalDomain, ...]:
     try:
         return additional_domains.parse(
@@ -524,6 +541,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         quote_import_policy=quote_import_policy,
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
         repost_reaction_grace_seconds=min(max(float(bridge_raw.get("repost_reaction_grace_seconds", 3)), 0.0), 10.0),
+        video_conversion_max_mb=_video_conversion_max_mb(bridge_raw),
         chat_rooms_as_dms=bool(bridge_raw.get("chat_rooms_as_dms", False)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4503_external_handle=msc4503_external_handle,

@@ -52,6 +52,7 @@ from bridge.commands import bot_mxid, is_bot_user, maybe_handle_command, notice
 from bridge.danger import maybe_handle_confirmation
 from bridge.domain_bots import domain_bot_for_user, domain_bots, forget_room, hs_tokens, record_room, room_bot
 from bridge.edit_bridge import maybe_publish_edit
+from bridge.converted_video import maybe_handle_converted_video
 from bridge.encrypted_media import done_handling as encrypted_media_done
 from bridge.encrypted_media import handling as encrypted_media_handling
 from bridge.encrypted_media import maybe_handle_encrypted_media
@@ -200,6 +201,9 @@ async def _handle_event(request: Request, event: dict[str, Any]) -> None:
     # Before anything that could publish or answer it: a confirmation of an
     # encrypted file's prompt, or another bridge's decrypted copy of one.
     if await maybe_handle_encrypted_media(request, event):
+        return
+    # Another bridge's video converted to MP4 (see bridge.converted_video).
+    if await maybe_handle_converted_video(request, event):
         return
     if await maybe_start_chat_from_invite(request, event):
         return

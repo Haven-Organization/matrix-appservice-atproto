@@ -1,7 +1,8 @@
 """Keeping an account's repository in step with its Profile Room.
 
 - A message from the room's owner becomes an ``app.bsky.feed.post``: text
-  as text, an image or MP4 video as native media, any other file as a link
+  as text, an image or MP4 video as native media (another video converted
+  to MP4 first, see ``bridge.converted_video``), any other file as a link
   card. Text longer than one post becomes a thread.
 - Redacting that message deletes everything made from it.
 - Changing the room's name, topic, avatar or banner updates the profile.
@@ -24,6 +25,7 @@ from fastapi import Request
 
 from bridge.atproto import cbor
 from bridge.atproto.cid import CID
+from bridge import converted_video
 from bridge.commands import bot_mxid, message_addresses_bot, message_for_other_bot, message_is_aside, notice
 from bridge.matrix_records import (
     EXTERNAL_EMBED_TYPE,
@@ -56,6 +58,7 @@ from bridge.profile_sync import PINNED_EVENTS_STATE_TYPE, sync_profile_record
 from bridge.repository import Account, BlobRow, PublishedMedia
 from bridge.synapse_client import SynapseError
 from bridge.third_party import may_use_bridge
+from bridge.video_conversion import is_video, playable
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +76,33 @@ def _aspect_ratio(width: Any, height: Any) -> dict[str, int] | None:
 
 def _blob_ref(cid: CID, mime_type: str, size: int) -> dict[str, Any]:
     return {"$type": "blob", "ref": cid, "mimeType": mime_type, "size": size}
+
+
+async def _converted_embed(
+    request: Request, account: Account, event: dict, mp4: str, mp4_info: dict
+) -> dict[str, Any] | None:
+    """A native video embed of ``mp4``, a converted copy of the event's
+    video. ``None`` if it can't be fetched or is too large."""
+    try:
+        download = await request.app.state.synapse.download_media(mp4)
+    except SynapseError:
+        logger.warning("Could not download converted video %s", mp4, exc_info=True)
+        return None
+    if download is None or not download.content or len(download.content) > VIDEO_MAX_BYTES:
+        return None
+    data = download.content
+    cid = CID.for_raw(data)
+    await request.app.state.repository.add_blob(
+        BlobRow(account.did, str(cid), mp4, VIDEO_MIME_TYPE, len(data), event["event_id"])
+    )
+    embed: dict[str, Any] = {"$type": "app.bsky.embed.video", "video": _blob_ref(cid, VIDEO_MIME_TYPE, len(data))}
+    # The copy's own dimensions, else the original's (the same picture).
+    info = (event.get("content") or {}).get("info")
+    info = info if isinstance(info, dict) else {}
+    ratio = _aspect_ratio(mp4_info.get("w"), mp4_info.get("h")) or _aspect_ratio(info.get("w"), info.get("h"))
+    if ratio:
+        embed["aspectRatio"] = ratio
+    return embed
 
 
 async def _build_embed(
@@ -105,6 +135,18 @@ async def _build_embed(
             return None
         await refuse("That attachment is encrypted, so I can't publish it.")
         return None
+    new_post = not native_only and converted_video.is_new_post(event)
+    known_unusable = False
+    if is_video(content):
+        # A copy converted to MP4 before (here or by another bridge).
+        known = await converted_video.known_copy(request.app, mxc)
+        if known is not None:
+            embed = await _converted_embed(request, account, event, *known)
+            if embed is not None:
+                return embed
+            known_unusable = True  # the original goes out, with the notice if new
+            if new_post:
+                converted_video.known_unusable(event_id)
     try:
         download = await synapse.download_media(mxc)
     except SynapseError:
@@ -174,6 +216,12 @@ async def _build_embed(
 
     if native_only:
         return None
+    if new_post and is_video(content) and not playable("bluesky", mime_type) and not known_unusable:
+        # Converted to MP4 first (in the background, then published again),
+        # or published as it is, with a word in its thread.
+        size = info.get("size") if isinstance(info.get("size"), int) else len(data)
+        if converted_video.hold(request.app, event, source_mxc=mxc, mime=mime_type, size=size):
+            return None
     # No native form: link to the file, served by the bridge itself. The
     # card's title (the filename) is filled in from the event whenever the
     # record is built, so it is not kept here.
@@ -307,6 +355,7 @@ async def publish_event_as_posts(
         await notice(request, room_id, "Couldn't publish that to Bluesky.")
         return None
     logger.info("Published %s as %d post(s) for %s", event_id, len(writes), account.did)
+    await converted_video.after_publish(request.app, room_id, event_id)
     return refs
 
 
