@@ -71,7 +71,15 @@ from bridge.handle_provisioning import matrix_name_problem, matrix_user_exists
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space, replace_user_space
 from bridge.synapse_client import SynapseError
-from bridge.third_party import is_local_user, local_servers_text, may_use_bridge
+from bridge.third_party import (
+    GRANT_TIERS,
+    MATRIX_ONLY,
+    MATRIX_ONLY_REFUSAL,
+    is_local_user,
+    is_matrix_only,
+    local_servers_text,
+    may_use_bridge,
+)
 from bridge import widget_outsiders, widget_prefs
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
@@ -221,7 +229,8 @@ async def widget_session(request: Request) -> JSONResponse:
             raise HTTPException(403, "Could not verify who you are with the homeserver.")
     elif config.bridge.widget_other_homeservers:
         user = await widget_outsiders.verify(request, server_name, access_token)
-        # Someone with a grant is a user of the bridge like a local one.
+        # Someone with a full grant is a user of the bridge like a local
+        # one; a matrix-only one gets an outsider's read-only session.
         outsider = not await may_use_bridge(request.app, user)
     else:
         raise HTTPException(403, f"This widget only works for accounts on {local_servers_text(config)}.")
@@ -243,7 +252,8 @@ async def _display_name(request: Request, user_id: str) -> str | None:
 
 async def _default_profile(request: Request, user: str, own: Any) -> dict[str, Any]:
     """What "create profile" would give the user, and whether they may
-    (``access``: "eligible" or "none"; ``problem``: why it would be refused)."""
+    (``access``: "eligible", "matrix-only" or "none"; ``problem``: why it
+    would be refused, for a matrix-only user the shared notice)."""
     app = request.app
     localpart, _, server = user.removeprefix("@").partition(":")
     local = await may_use_bridge(app, user)
@@ -274,8 +284,11 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
             matrix = await global_profile(app, user)
         except SynapseError:
             matrix = {"display_name": None, "avatar_mxc": None, "banner_mxc": None}
+    access = "eligible" if local else "none"
+    if not local and await is_matrix_only(app, user):
+        access, problem = MATRIX_ONLY, MATRIX_ONLY_REFUSAL
     return {
-        "access": "eligible" if local else "none", "handle": f"@{handle}", "problem": problem, "custom": local,
+        "access": access, "handle": f"@{handle}", "problem": problem, "custom": local,
         "display_name": (matrix or {}).get("display_name") or localpart,
         # The combined Create Profile (bridge.new_profile): the global
         # profile it starts from, and the bot to invite into a room to adopt.
@@ -973,11 +986,18 @@ async def widget_admin_grants(request: Request) -> JSONResponse:
 
 
 def _grant_argument(request: Request, body: dict[str, Any], *, with_domain: bool) -> str:
-    """What follows ``]allow``/``]disallow`` (or the revoke route) for this request."""
+    """What follows ``]allow``/``]disallow`` (or the revoke route) for this
+    request. ``with_domain`` (``]allow``) also takes a ``tier`` (``full``,
+    the default, or ``matrix-only``) and a ``domain``."""
     rule_type, value = body.get("rule_type"), body.get("value")
     if rule_type not in grants.RULE_TYPES or not isinstance(value, str) or not value.strip() or len(value.split()) > 1:
         raise HTTPException(400, f"rule_type must be one of {', '.join(grants.RULE_TYPES)}, and a value is required.")
     argument = f"{rule_type} {value.strip()}"
+    tier = body.get("tier")
+    if with_domain and tier is not None:
+        if tier not in GRANT_TIERS:
+            raise HTTPException(400, f"tier must be one of {', '.join(GRANT_TIERS)}.")
+        argument += f" {tier}"
     domain = body.get("domain")
     if with_domain and isinstance(domain, str) and domain.strip():
         domain = domain.strip().lower().rstrip(".")

@@ -28,24 +28,29 @@ def grant(rule_type, value, domain=None, tier="full"):
 
 def test_parse():
     usage = "usage"
-    assert _parse("mxid @dave:matrix.org", usage, DOMAINS) == ("mxid", DAVE, None)
-    assert _parse("mxid @dave:matrix.org full", usage, DOMAINS) == ("mxid", DAVE, None)
-    assert _parse("mxid @dave:matrix.org domain Example.COM.", usage, DOMAINS) == ("mxid", DAVE, "example.com")
+    assert _parse("mxid @dave:matrix.org", usage, DOMAINS) == ("mxid", DAVE, None, "full")
+    assert _parse("mxid @dave:matrix.org full", usage, DOMAINS) == ("mxid", DAVE, None, "full")
+    assert _parse("mxid @dave:matrix.org domain Example.COM.", usage, DOMAINS) == ("mxid", DAVE, "example.com", "full")
     assert _parse("homeserver Matrix.org full domain example.org", usage, DOMAINS) == (
-        "homeserver", "matrix.org", "example.org"
+        "homeserver", "matrix.org", "example.org", "full"
     )
     assert _parse("homeserver matrix.org domain example.com full", usage, DOMAINS) == (
-        "homeserver", "matrix.org", "example.com"
+        "homeserver", "matrix.org", "example.com", "full"
+    )
+    assert _parse("mxid @dave:matrix.org Matrix-Only", usage, DOMAINS) == ("mxid", DAVE, None, "matrix-only")
+    assert _parse("homeserver matrix.org matrix-only domain example.com", usage, DOMAINS) == (
+        "homeserver", "matrix.org", "example.com", "matrix-only"
     )
     assert _parse("mxid @dave:matrix.org domain example.net", usage, DOMAINS) == (
         "example.net isn't one of this bridge's domains (example.org, example.com)."
     )
     for bad in ("mxid @dave:matrix.org domain", "mxid @dave:matrix.org full full", "mxid @dave:matrix.org banned",
+                "mxid @dave:matrix.org full matrix-only", "mxid @dave:matrix.org shadow",
                 "mxid @dave:matrix.org domain example.com domain example.org", "room !x:example.org"):
         assert _parse(bad, usage, DOMAINS) == usage
     # ]disallow takes no domain.
     assert _parse("homeserver matrix.org domain example.com", usage) == usage
-    assert _parse("homeserver matrix.org", usage) == ("homeserver", "matrix.org", None)
+    assert _parse("homeserver matrix.org", usage) == ("homeserver", "matrix.org", None, "full")
 
 
 # -- which domain -----------------------------------------------------------------------------

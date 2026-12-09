@@ -26,7 +26,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.additional_domains import AdditionalDomain
-from bridge.third_party import is_third_party, may_use_bridge
+from bridge.third_party import is_third_party, may_enter_rooms
 
 logger = logging.getLogger(__name__)
 
@@ -59,16 +59,18 @@ def domain_bot_for_user(config: Any, user_id: str) -> str | None:
 
 async def users_domain_bot(app: FastAPI, user_id: str) -> str | None:
     """The domain bot ``user_id`` talks to: their homeserver's
-    (``domain_bot_for_user``), or for a user of another homeserver who may
-    use the bridge, the bot of the additional domain their identities are
-    on (``HandleDomains.user_domain``, which a grant decides). ``None``:
-    the primary bot."""
+    (``domain_bot_for_user``), or for a user of another homeserver with a
+    grant (``may_enter_rooms``: a ``matrix-only`` one too), the bot of the
+    additional domain their grant puts them on (``HandleDomains.user_domain``).
+    ``None``: the primary bot. That bot invites a ``matrix-only`` user, but
+    their welcome and notifications room are gated on ``may_use_bridge``
+    elsewhere, which they fail."""
     config = app.state.config
     own = domain_bot_for_user(config, user_id)
     if own is not None:
         return own
     policy = getattr(app.state, "handle_policy", None)
-    if policy is None or not is_third_party(config, user_id) or not await may_use_bridge(app, user_id):
+    if policy is None or not is_third_party(config, user_id) or not await may_enter_rooms(app, user_id):
         return None
     domain = policy.user_domain(user_id)
     return next((bot for bot, entry in domain_bots(config).items() if entry.domain == domain), None)

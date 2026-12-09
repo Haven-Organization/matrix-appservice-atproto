@@ -50,7 +50,7 @@ class HandleDomains:
         self.domain = primary.domain
         self.server_name = server_name.lower()
         self._additional = {entry.domain: (entry, policy) for entry, policy in additional}
-        # (rule_type, value) -> the domain a "full" grant names.
+        # (rule_type, value) -> the domain a grant (not a ban) names.
         self._grant_domains: dict[tuple[str, str], str] = {}
 
     @property
@@ -119,7 +119,7 @@ class HandleDomains:
     def set_grants(self, grants: Iterable[Any]) -> None:
         """Remember the domains ``grants`` (``ThirdPartyAllow`` rows) name."""
         self._grant_domains = {
-            (grant.rule_type, grant.value): grant.domain for grant in grants if grant.tier == "full" and grant.domain
+            (grant.rule_type, grant.value): grant.domain for grant in grants if grant.tier != "banned" and grant.domain
         }
 
     def _home_domain(self, server: str) -> str | None:

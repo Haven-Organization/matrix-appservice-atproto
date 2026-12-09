@@ -246,5 +246,7 @@ def test_an_admin_ban_beats_the_owners_permission():
             return [SimpleNamespace(rule_type="mxid", value=BOB, tier="banned")] if self.banned else []
 
     account = SimpleNamespace(did="did:plc:x", matrix_user_id=ALICE)
-    assert run(is_poster(Repo(False), account, BOB))
-    assert not run(is_poster(Repo(True), account, BOB))
+    config = SimpleNamespace(synapse=SimpleNamespace(server_name="example.org"),
+                             bridge=SimpleNamespace(additional_domains=()))
+    assert run(is_poster(Repo(False), account, BOB, config=config))
+    assert not run(is_poster(Repo(True), account, BOB, config=config))

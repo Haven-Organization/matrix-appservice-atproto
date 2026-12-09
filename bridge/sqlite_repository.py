@@ -178,7 +178,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 -- Grants letting users of other homeservers use the bridge (]allow).
--- rule_type: mxid or homeserver; tier: full, or banned (mxid rows only).
+-- rule_type: mxid or homeserver; tier: full or matrix-only, or banned
+-- (mxid rows only).
 -- domain: the handle domain new identities of the granted users go on
 -- (NULL: none named, so the primary unless another grant names one).
 CREATE TABLE IF NOT EXISTS third_party_allowlist (

@@ -3,6 +3,10 @@ homeservers may use the bridge (see ``bridge.third_party``). As the Nostr
 bridge's ``[allow`` and the ActivityPub bridge's ``;allow``, without their
 shadow tier and room grants. Bridge admins only.
 
+A grant's tier is ``full`` (the default) or ``matrix-only`` (into the
+bridge's rooms only, with no identity and nothing bridged; see
+``bridge.third_party``).
+
 A grant to a whole homeserver lets in everyone on a server this one
 doesn't control, so it is only made once the admin replies "confirm" to
 the warning (``bridge.danger``'s confirmations). The rest only narrows
@@ -25,7 +29,8 @@ from bridge.admins import is_admin
 from bridge.commands import notice
 from bridge.danger import _warn
 from bridge.domains import refresh_grant_domains
-from bridge.third_party import local_servers_text
+from bridge.additional_domains import is_local_server
+from bridge.third_party import FULL, GRANT_TIERS, MATRIX_ONLY, local_servers_text
 
 RULE_TYPES = ("mxid", "homeserver")
 ALLOW_HOMESERVER_ACTION = "allow_homeserver"
@@ -37,8 +42,8 @@ _HOMESERVER_RE = re.compile(r"^[A-Za-z0-9.\-]+(?::\d+)?$")
 
 
 def _allow_usage(p: str) -> str:
-    return (f"Usage: {p}allow mxid @user:example.org [domain example.com] | "
-            f"{p}allow homeserver example.org [domain example.com]")
+    return (f"Usage: {p}allow mxid @user:example.org [full|matrix-only] [domain example.com] | "
+            f"{p}allow homeserver example.org [full|matrix-only] [domain example.com]")
 
 
 def _disallow_usage(p: str) -> str:
@@ -49,21 +54,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _parse(argument: str, usage: str, domains: list[str] | None = None) -> tuple[str, str, str | None] | str:
-    """``(rule_type, value, domain)``, or what to say instead. A "full"
-    (the only tier there is here) is accepted, as the other bridges take
-    one. ``domains`` is the bridge's domains when a ``domain <d>`` may
-    follow (``]allow``), else ``None``; ``domain`` is ``None`` without one."""
+def _parse(argument: str, usage: str, domains: list[str] | None = None) -> tuple[str, str, str | None, str] | str:
+    """``(rule_type, value, domain, tier)``, or what to say instead. The
+    tier is ``full`` unless ``matrix-only`` is given (``]disallow`` and
+    revoke ignore it). ``domains`` is the bridge's domains when a ``domain
+    <d>`` may follow (``]allow``), else ``None``; ``domain`` is ``None``
+    without one."""
     parts = argument.split()
     if len(parts) < 2 or parts[0].lower() not in RULE_TYPES:
         return usage
     rule_type, value, rest = parts[0].lower(), parts[1], parts[2:]
     domain = None
-    seen_full = False
+    tier = None
     while rest:
         word = rest.pop(0).lower()
-        if word == "full" and not seen_full:
-            seen_full = True
+        if word in GRANT_TIERS and tier is None:
+            tier = word
         elif word == "domain" and domains is not None and domain is None and rest:
             domain = rest.pop(0).lower().rstrip(".")
             if domain not in domains:
@@ -73,20 +79,34 @@ def _parse(argument: str, usage: str, domains: list[str] | None = None) -> tuple
     if rule_type == "mxid":
         if not _MXID_RE.match(value):
             return f"{value} doesn't look like a valid MXID (e.g. @user:example.org)."
-        return rule_type, value, domain
+        return rule_type, value, domain, tier or FULL
     if not _HOMESERVER_RE.match(value):
         return f"{value} doesn't look like a valid homeserver domain."
-    return rule_type, value.lower(), domain
+    return rule_type, value.lower(), domain, tier or FULL
 
 
-def _domain_note(app, mxid: str, domain: str | None) -> str:
+def _local_homeserver_refusal(config, homeserver: str) -> str | None:
+    """What to say to a grant for one of the bridge's own homeserver names
+    (``homeserver`` lowercased), whose users never need one."""
+    if not is_local_server(config, homeserver):
+        return None
+    return f"{homeserver} is this bridge's own homeserver: its users are local and need no grant."
+
+
+def _domain_note(app, mxid: str, domain: str | None, tier: str = FULL) -> str:
     """What to add to an answer about a grant naming ``domain``."""
     if domain is None:
         return ""
     where = app.state.handle_policy.user_domain(mxid)
     if where != domain:
         return f" Their handles stay on {where}, their homeserver's own domain."
+    if tier == MATRIX_ONLY:
+        return f" They belong to {domain}: its bot invites them where it can."
     return f" Their new identities get handles on {domain}; ones they already have stay where they are."
+
+
+_MATRIX_ONLY_NOTE = (" Matrix-only: they can join this bridge's rooms, but get no Bluesky identity and nothing "
+                     "they do is bridged. Identities they already have stay, parked.")
 
 
 async def handle_allow(request: Request, *, sender: str, room_id: str, argument: str) -> None:
@@ -101,32 +121,45 @@ async def handle_allow(request: Request, *, sender: str, room_id: str, argument:
     if isinstance(parsed, str):
         await notice(request, room_id, parsed)
         return
-    rule_type, value, domain = parsed
+    rule_type, value, domain, tier = parsed
     if rule_type == "mxid":
         await app.state.repository.add_third_party_allow(
-            "mxid", value, "full", granted_by=sender, now=_now(), domain=domain
+            "mxid", value, tier, granted_by=sender, now=_now(), domain=domain
         )
         await refresh_grant_domains(app)
         note = "" if config.bridge.third_party_access else " Third-party access is off, so this takes effect once it is on."
-        await notice(request, room_id, f"Allowed {value} to use this bridge.{_domain_note(app, value, domain)}{note}")
+        what = f"Allowed {value} into this bridge's rooms.{_MATRIX_ONLY_NOTE}" if tier == MATRIX_ONLY else (
+            f"Allowed {value} to use this bridge.")
+        await notice(request, room_id, f"{what}{_domain_note(app, value, domain, tier)}{note}")
+        return
+    refusal = _local_homeserver_refusal(config, value)
+    if refusal is not None:
+        await notice(request, room_id, refusal)
         return
     args = {"homeserver": value}
     if domain is not None:
         args["domain"] = domain
-    await _warn(
-        request,
-        room_id,
-        action=ALLOW_HOMESERVER_ACTION,
-        user=sender,
-        args=args,
-        headline=f"This will let EVERY user on {value} use this bridge.",
-        steps=[
+    if tier == MATRIX_ONLY:
+        args["tier"] = tier
+        headline = f"This will let EVERY user on {value} into this bridge's rooms, Matrix-only."
+        steps = [
+            "That is every account on a server you don't control, not just people you already trust.",
+            "Each of them may join the rooms a user with a grant may join (knocks are accepted), but gets no "
+            "Bluesky identity and nothing they do is bridged.",
+            *([f"They belong to {domain}: its bot invites them where it can."] if domain is not None else []),
+            f'It can be undone with "{p}disallow homeserver {value}".',
+        ]
+    else:
+        headline = f"This will let EVERY user on {value} use this bridge."
+        steps = [
             "That is every account on a server you don't control, not just people you already trust.",
             "Each of them may create Bluesky identities and use every command a user of this server can.",
             *([f"Their new identities get handles on {domain}."] if domain is not None else []),
             f'It can be undone with "{p}disallow homeserver {value}", but identities already created stay '
             f'until their owners run "{p}delete profile".',
-        ],
+        ]
+    await _warn(
+        request, room_id, action=ALLOW_HOMESERVER_ACTION, user=sender, args=args, headline=headline, steps=steps,
     )
 
 
@@ -136,19 +169,30 @@ async def execute_allow_homeserver(request: Request, *, sender: str, room_id: st
     app = request.app
     homeserver = args.get("homeserver")
     domain = args.get("domain")
-    if not isinstance(homeserver, str) or not _HOMESERVER_RE.match(homeserver):
+    tier = args.get("tier", FULL)
+    if not isinstance(homeserver, str) or not _HOMESERVER_RE.match(homeserver) or tier not in GRANT_TIERS:
         return
     if not await is_admin(app, sender):
         await notice(request, room_id, "Only a bridge admin can confirm this.")
+        return
+    refusal = _local_homeserver_refusal(app.state.config, homeserver)
+    if refusal is not None:  # the bridge's names changed since the warning
+        await notice(request, room_id, refusal)
         return
     if domain is not None and domain not in app.state.handle_policy.domains:
         # The bridge's domains changed since the warning.
         await notice(request, room_id, f"{domain} is no longer one of this bridge's domains, so nothing was granted.")
         return
     await app.state.repository.add_third_party_allow(
-        "homeserver", homeserver, "full", granted_by=sender, now=_now(), domain=domain
+        "homeserver", homeserver, tier, granted_by=sender, now=_now(), domain=domain
     )
     await refresh_grant_domains(app)
+    if tier == MATRIX_ONLY:
+        where = f" They belong to {domain}: its bot invites them where it can." if domain is not None else ""
+        await notice(
+            request, room_id, f"Allowed every user on {homeserver} into this bridge's rooms.{_MATRIX_ONLY_NOTE}{where}"
+        )
+        return
     where = f" Their new identities get handles on {domain}." if domain is not None else ""
     await notice(request, room_id, f"Allowed every user on {homeserver} to use this bridge.{where}")
 
@@ -166,7 +210,7 @@ async def handle_disallow(request: Request, *, sender: str, room_id: str, argume
     if isinstance(parsed, str):
         await notice(request, room_id, parsed)
         return
-    rule_type, value, _domain = parsed
+    rule_type, value, _domain, _tier = parsed
     repository = app.state.repository
     if rule_type == "mxid":
         await repository.set_third_party_ban(value, granted_by=sender, now=_now())
@@ -201,7 +245,7 @@ async def handle_revoke(request: Request, *, sender: str, room_id: str, argument
     if isinstance(parsed, str):
         await notice(request, room_id, parsed)
         return
-    rule_type, value, _domain = parsed
+    rule_type, value, _domain, _tier = parsed
     repository = app.state.repository
     existing = next(
         (g for g in await repository.list_third_party_allows() if g.rule_type == rule_type and g.value == value), None

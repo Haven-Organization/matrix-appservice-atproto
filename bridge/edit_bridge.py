@@ -123,7 +123,7 @@ async def maybe_publish_edit(request: Request, event: dict) -> bool:
     if account is None:
         return True  # not a Profile Room post's own edit -- leave it to bridge.interactions / the no-op guard
     owner_edit = sender == account.matrix_user_id
-    if not owner_edit and not await is_poster(repository, account, sender):
+    if not owner_edit and not await is_poster(repository, account, sender, config=request.app.state.config):
         return True  # neither the owner nor an allowed poster (bridge.posters)
 
     rows = await repository.get_records_for_event(target_event_id)

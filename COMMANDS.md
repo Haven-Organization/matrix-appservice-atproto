@@ -176,7 +176,7 @@ Following, chat and everyday commands.
 
 **Notes:** Read-only. An unrecognized section name falls back to the section overview.
 
-It lists only what you can use. Only bridge admins see the Admin section. A user of another homeserver sees only the commands they may run: with a grant and third-party access on, the same as a local user; otherwise just `]help`, `]posters`, `]delete profile`, and `]repost`/`]republish` in a room they may post from. A section with nothing left in it is left out, and asking for one you can't see gets the overview, as for an unknown section.
+It lists only what you can use. Only bridge admins see the Admin section. A user of another homeserver sees only the commands they may run: with a grant and third-party access on, the same as a local user; otherwise just `]help`, `]posters`, `]delete profile`, and `]repost`/`]republish` in a room they may post from. With a `matrix-only` grant, just `]help`, and `]delete profile` while they have an identity left from an earlier grant. A section with nothing left in it is left out, and asking for one you can't see gets the overview, as for an unknown section.
 
 ---
 
@@ -316,15 +316,18 @@ Bridge-wide maintenance and who may use the bridge, gated to a server admin.
 
 ### `]allow mxid|homeserver <value>`
 
-**Syntax:** `]allow mxid @user:example.net` or `]allow homeserver example.net`, optionally followed by `domain example.com`. A `full` is accepted, as in the other bridges, but changes nothing.
+**Syntax:** `]allow mxid @user:example.net` or `]allow homeserver example.net`, optionally followed by a tier, `full` (the default) or `matrix-only`, and by `domain example.com`. For example `]allow mxid @user:example.net matrix-only domain example.com`.
 
-**What it does:** Lets users of another homeserver use the bridge: one user, or everyone on a homeserver. They may then do everything a local user can, identities included. A homeserver grant first posts a warning (it lets in every account on a server you don't control) and is only made once you reply "confirm" to it. A grant to one user takes effect at once.
+**What it does:** Lets users of another homeserver use the bridge: one user, or everyone on a homeserver. A homeserver grant first posts a warning (it lets in every account on a server you don't control) and is only made once you reply "confirm" to it. A grant to one user takes effect at once. The tier says how much they get:
+
+- `full`: everything a local user can do, identities included.
+- `matrix-only`: into the bridge's rooms only. Their knocks on Remote User Rooms are accepted as a full user's are (by the room's ghost, or by the bot of the additional domain their grant names), but they never get a Bluesky identity or handle and nothing they do is bridged: their messages, replies, reactions, edits and redactions stay on Matrix, even in a Profile Room whose owner made them an allowed poster (`]posters`). Every command but `]help` refuses them with "Your access to this bridge is Matrix-only: you can join its rooms, but nothing you do is bridged.", and `]help` lists only `]help`. They get no welcome, space or notifications room, and only the read-only widget of users of other homeservers (`bridge.widget_other_homeservers`). A user moved to `matrix-only` from `full` keeps their identities, parked (nothing goes out), and may still run `]delete profile`; redacting one of their posts that went out earlier still deletes it on Bluesky.
 
 With `domain <domain>` (the bridge's `bridge.domain` or one of its `bridge.additional_domains`; any other is refused), the granted users' new identities get handles on that domain. Wherever they are, their handles keep their homeserver after their name (`@alice:example.net` gets `alice--example-net.example.com` on `example.com`), so they never take a name of that domain's own users. A user's own grant names the domain first, else their homeserver's grant, else it is `bridge.domain`. Users of a homeserver an additional domain is for always stay on that domain. Running `]allow` again for the same user or homeserver without `domain` keeps the domain already named; with one, it changes it. Identities that already exist never move.
 
 **Who can run it:** Bridge admins (`bridge.admins`, or a Synapse server admin if `synapse.admin_token` is set).
 
-**Notes:** Nothing happens while `bridge.third_party_access` is off, whatever the grants. A user's own grant or ban wins over their homeserver's. The Nostr and ActivityPub bridges also have a "shadow" tier and room grants, for identities made automatically when someone replies or reacts; this bridge never makes an identity nobody asked for, so it has neither.
+**Notes:** Nothing happens while `bridge.third_party_access` is off, whatever the grants. A homeserver grant for the bridge's own homeserver (`synapse.server_name`, or an additional domain's `same_homeserver` name) is refused: its users are local and need none. A user's own grant or ban wins over their homeserver's, whatever the tiers: a user's own `matrix-only` grant holds them to it under a `full` homeserver grant, and a user's own `full` grant lifts them above a `matrix-only` one. From most to least access: `full`, `matrix-only`, no grant, banned. The Nostr and ActivityPub bridges also have a "shadow" tier and room grants, for identities made automatically when someone replies or reacts; this bridge never makes an identity nobody asked for, so it has neither.
 
 ---
 

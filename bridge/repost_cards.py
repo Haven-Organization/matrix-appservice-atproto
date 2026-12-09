@@ -128,12 +128,12 @@ async def maybe_publish_repost_card(request: Request, event: dict) -> bool:
     # The owner's cards, and those of anyone allowed to post as the room's
     # identity (bridge.posters), which then go out as that identity.
     reposter = sender
-    if sender != account.matrix_user_id and not await is_poster(repository, account, sender):
+    if sender != account.matrix_user_id and not await is_poster(repository, account, sender, config=app.state.config):
         if sender not in app.state.config.appservice.other_bot_users:
             return False  # this bridge's own cards, or anyone else's message
         reposter = (content.get(PER_MESSAGE_PROFILE_FIELD) or {}).get("id")
         if reposter != account.matrix_user_id and not (
-            isinstance(reposter, str) and await is_poster(repository, account, reposter)
+            isinstance(reposter, str) and await is_poster(repository, account, reposter, config=app.state.config)
         ):
             return True  # a card for someone else's repost
     if reposter != account.matrix_user_id and not await may_use_bridge(app, account.matrix_user_id):

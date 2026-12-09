@@ -372,7 +372,7 @@ async def maybe_publish_profile_post(request: Request, event: dict) -> bool:
     if account is None or not event_id:
         return False
     sender = event.get("sender", "")
-    if sender != account.matrix_user_id and not await is_poster(repository, account, sender):
+    if sender != account.matrix_user_id and not await is_poster(repository, account, sender, config=request.app.state.config):
         return False
     if not await may_use_bridge(request.app, account.matrix_user_id):
         return True  # a user of another homeserver whose access was taken away: parked (with their posters)
@@ -500,7 +500,7 @@ async def maybe_handle_redaction(request: Request, event: dict) -> bool:
     # An allowed poster deletes only what came from their own messages.
     sender = event.get("sender", "")
     room_account = await repository.get_account_for_profile_room(event.get("room_id", ""))
-    if room_account is not None and await is_poster(repository, room_account, sender):
+    if room_account is not None and await is_poster(repository, room_account, sender, config=request.app.state.config):
         if not await poster_may_change(request.app, room_account, sender, card_of or redacted_id):
             return True
     card = await repository.get_value(f"{EVENT_CARD_KEY}:{card_of or redacted_id}")

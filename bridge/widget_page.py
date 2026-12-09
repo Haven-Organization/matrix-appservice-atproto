@@ -1489,11 +1489,13 @@ PAGE = Page(build_page(r"""<!doctype html>
     else renderAdminAccessSubTab(app);
   }
 
-  // Grants, as "]allow", "]disallow" and "]allowed". Every grant here is
-  // full; a ban outranks the user's homeserver's grant.
+  // Grants, as "]allow", "]disallow" and "]allowed". A grant is full or
+  // matrix-only (rooms only, nothing bridged); a ban outranks the user's
+  // homeserver's grant.
   function renderAdminAccessSubTab(app) {
     const RULE_TYPES = ["mxid", "homeserver"];
     const typeSelect = dropdown(RULE_TYPES, "mxid", null, "Rule type");
+    const tierSelect = dropdown(["full", "matrix-only"], "full", null, "Tier");
     // Which domain a grant puts new identities on: only shown when the
     // bridge has more than one; "" keeps a grant's stored domain.
     const domainSelect = dropdown([{ value: "", label: "Domain: keep" }], "", null, "Domain");
@@ -1534,14 +1536,14 @@ PAGE = Page(build_page(r"""<!doctype html>
 
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Third-party access" }),
-      el("div", { class: "sub", text: "Let a user or a whole homeserver use this bridge like a user of this server. A homeserver grant asks you to reply \"confirm\" in your notifications room first. Banning a user outranks their homeserver's grant. Revoke deletes a grant and Unban deletes a ban, so the user falls back to their homeserver's grant, if any; Disallow bans a user or removes a homeserver's grant." }),
+      el("div", { class: "sub", text: "Let a user or a whole homeserver use this bridge like a user of this server (full), or only join its rooms with no Bluesky identity and nothing they do bridged (matrix-only). A homeserver grant asks you to reply \"confirm\" in your notifications room first. Banning a user outranks their homeserver's grant. Revoke deletes a grant and Unban deletes a ban, so the user falls back to their homeserver's grant, if any; Disallow bans a user or removes a homeserver's grant." }),
       statusLine,
-      el("div", { class: "row" }, [typeSelect, domainSelect]),
+      el("div", { class: "row" }, [typeSelect, tierSelect, domainSelect]),
       el("div", { class: "row" }, [
         valueInput,
         primaryButton("Grant", (e) => {
           if (!valueInput.value.trim()) return;
-          const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
+          const body = { rule_type: typeSelect.value, value: valueInput.value.trim(), tier: tierSelect.value };
           if (domainSelect.value) body.domain = domainSelect.value;
           grantAction("/widget/api/admin/allow", body, e.target).then(() => { valueInput.value = ""; });
         }),

@@ -8,7 +8,9 @@ may be one, on any homeserver; only the owner or a bridge admin may
 change the list. A poster may edit, republish or delete only what was
 made from their own messages. Outside the room nothing changes. If the
 owner's own access is taken away (``bridge.third_party``), the posters
-are parked with them.
+are parked with them. A banned user, or one whose access is
+``matrix-only``, is no poster whatever the list says: an owner's
+permission doesn't override a bridge admin's rule.
 
 The list is kept per identity in ``bridge_state`` under
 ``profile_posters:<did>``, a JSON list of MXIDs, so deleting the
@@ -29,7 +31,7 @@ from bridge.grants import _MXID_RE
 from bridge.identities import acting_account
 from bridge.repository import Account
 from bridge.synapse_client import SynapseError
-from bridge.third_party import may_use_bridge
+from bridge.third_party import MATRIX_ONLY, homeserver_of, is_local_user, may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -54,18 +56,28 @@ async def _save(repository, did: str, posters: list[str]) -> None:
         await repository.delete_value(key)
 
 
-async def _banned(repository, mxid: str) -> bool:
+async def _shut_out(repository, config, mxid: str) -> bool:
     """Whether a bridge admin banned ``mxid`` (an mxid rule at tier
-    "banned"): an owner's permission doesn't override that."""
-    return any(r.rule_type == "mxid" and r.value == mxid and r.tier == "banned"
-               for r in await repository.list_third_party_allows())
+    "banned"), or made a third party's access ``matrix-only`` (their own
+    rule, or with none their homeserver's): an owner's permission doesn't
+    override that. A local user is never matrix-only, whatever the rows
+    say. Whether third-party access is on is not looked at."""
+    rules = {(r.rule_type, r.value): r.tier for r in await repository.list_third_party_allows()}
+    own = rules.get(("mxid", mxid))
+    if own == "banned":
+        return True
+    if is_local_user(config, mxid):
+        return False
+    if own is not None:
+        return own == MATRIX_ONLY
+    return rules.get(("homeserver", homeserver_of(mxid))) == MATRIX_ONLY
 
 
-async def is_poster(repository, account: Account, mxid: str) -> bool:
+async def is_poster(repository, account: Account, mxid: str, *, config) -> bool:
     """Whether ``mxid`` is one of ``account``'s allowed posters (its owner
-    is not one)."""
+    is not one). ``config`` is the bridge's, to tell local users apart."""
     return (mxid != account.matrix_user_id and mxid in await list_posters(repository, account.did)
-            and not await _banned(repository, mxid))
+            and not await _shut_out(repository, config, mxid))
 
 
 async def poster_room_account(app: FastAPI, sender: str, room_id: str) -> Account | None:
@@ -74,7 +86,7 @@ async def poster_room_account(app: FastAPI, sender: str, room_id: str) -> Accoun
     if not room_id or not sender:
         return None
     account = await app.state.repository.get_account_for_profile_room(room_id)
-    if account is not None and await is_poster(app.state.repository, account, sender):
+    if account is not None and await is_poster(app.state.repository, account, sender, config=app.state.config):
         return account
     return None
 
@@ -98,7 +110,7 @@ async def poster_may_change(app: FastAPI, account: Account, sender: str, event_i
     what came from their own messages in the Profile Room."""
     if sender == account.matrix_user_id:
         return True
-    if not account.profile_room_id or not await is_poster(app.state.repository, account, sender):
+    if not account.profile_room_id or not await is_poster(app.state.repository, account, sender, config=app.state.config):
         return False
     try:
         event = await app.state.synapse.get_event(

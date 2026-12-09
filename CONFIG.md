@@ -98,7 +98,7 @@ Synapse server admins count as well if [`synapse.admin_token`](#synapseadmin_tok
 
 **Default:** `true`
 
-The master switch for users of other homeservers. On, those a bridge admin has let in with [`]allow`](COMMANDS.md#allow-mxidhomeserver-value) (one user, or everyone on a homeserver) may have identities and use the bridge as a local user does. Off, nobody of another homeserver may, whatever the grants say; the grants are kept. Without any grant, on changes nothing.
+The master switch for users of other homeservers. On, those a bridge admin has let in with [`]allow`](COMMANDS.md#allow-mxidhomeserver-value) (one user, or everyone on a homeserver) may have identities and use the bridge as a local user does, or with a `matrix-only` grant only join its rooms, with no identity and nothing bridged. Off, nobody of another homeserver may, whatever the grants say; the grants are kept. Without any grant, on changes nothing.
 
 #### `bridge.max_identities_per_user`
 

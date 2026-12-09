@@ -64,7 +64,15 @@ from bridge.spaces import add_room_to_space
 from bridge.repository import Account, RemoteAccount
 from bridge.room_widget import add_bridge_widget
 from bridge.synapse_client import SynapseError
-from bridge.third_party import is_third_party, local_servers_text, may_use_bridge, resolve_third_party_tier
+from bridge.third_party import (
+    FULL,
+    MATRIX_ONLY_REFUSAL,
+    is_matrix_only,
+    is_third_party,
+    local_servers_text,
+    may_use_bridge,
+    resolve_third_party_tier,
+)
 from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
@@ -384,12 +392,20 @@ async def _third_party_refusal(request: Request, *, sender: str, room_id: str, k
     Users of this homeserver pass. A user of another homeserver needs
     third-party access on and a grant (see ``bridge.third_party``). "delete
     profile" is exempt: taking a grant away never deletes an identity, so
-    its owner must always be able to. ``help`` uses it too, to list only
-    what the gate lets through."""
+    its owner must always be able to. A ``matrix-only`` user is refused
+    everything else, the exemptions for allowed posters included, and
+    "delete profile" too unless they have an identity left from an earlier
+    grant. ``help`` uses it too, to list only what the gate lets
+    through."""
     config = request.app.state.config
     if not is_third_party(config, sender):
         return None
-    if keyword == "delete" and argument.lower().split()[:1] == ["profile"]:
+    deleting = keyword == "delete" and argument.lower().split()[:1] == ["profile"]
+    if await is_matrix_only(request.app, sender):
+        if deleting and await request.app.state.repository.get_account_for_user(sender) is not None:
+            return None
+        return MATRIX_ONLY_REFUSAL
+    if deleting:
         return None
     if keyword == "posters" and argument.lower().split() in ([], ["list"]):
         return None  # anyone in a Profile Room may see who may post there
@@ -401,7 +417,7 @@ async def _third_party_refusal(request: Request, *, sender: str, room_id: str, k
             return None
     if not config.bridge.third_party_access:
         return "Third-party access is currently disabled."
-    if await resolve_third_party_tier(request.app, sender) != "full":
+    if await resolve_third_party_tier(request.app, sender) != FULL:
         return f"Commands are only available to users on {local_servers_text(config)}."
     return None
 
@@ -534,10 +550,11 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
             "Bridge-wide maintenance and who may use the bridge, gated to a server admin.",
             [
                 (
-                    f"{p}allow mxid|homeserver <value> [domain <domain>]",
+                    f"{p}allow mxid|homeserver <value> [full|matrix-only] [domain <domain>]",
                     "Let users of another homeserver use the bridge: one user (mxid) or everyone on a homeserver, "
-                    "with everything a local user can do. A homeserver asks for a confirm first. With a domain (one "
-                    "of the bridge's), their new identities get handles there.",
+                    "with everything a local user can do (full, the default), or only into the bridge's rooms with "
+                    "no identity and nothing bridged (matrix-only). A homeserver asks for a confirm first. With a "
+                    "domain (one of the bridge's), their new identities get handles there.",
                 ),
                 (
                     f"{p}disallow mxid|homeserver <value>",

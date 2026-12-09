@@ -41,7 +41,7 @@ from fastapi import FastAPI
 from bridge.domain_bots import domain_bots, room_bot, users_domain_bot
 from bridge.global_profile_sync import may_set, power_level
 from bridge.synapse_client import SynapseError
-from bridge.third_party import is_local_user, may_use_bridge
+from bridge.third_party import is_local_user, may_enter_rooms
 
 logger = logging.getLogger(__name__)
 
@@ -61,15 +61,16 @@ async def inviter_for(app: FastAPI, default_inviter: str, invitee: str) -> str:
     """Who invites ``invitee`` where ``default_inviter`` would: the bot of
     the additional domain ``invitee`` belongs to (their server name, or the
     domain their grant puts them on), when that is a server name other
-    than the default inviter's. Otherwise, and for anyone who may not use
-    the bridge, ``default_inviter``."""
+    than the default inviter's. Otherwise, and for anyone the bridge
+    doesn't let into its rooms (``may_enter_rooms``: a ``matrix-only``
+    grant counts), ``default_inviter``."""
     default_server = _server(default_inviter)
     if default_server == _server(invitee):
         return default_inviter
     bot = await users_domain_bot(app, invitee)
     if bot is None or _server(bot) == default_server:
         return default_inviter
-    if not await may_use_bridge(app, invitee):
+    if not await may_enter_rooms(app, invitee):
         return default_inviter
     return bot
 

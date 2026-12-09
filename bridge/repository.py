@@ -168,7 +168,7 @@ class ThirdPartyAllow:
     (``]allow``; see ``bridge.third_party``).
 
     ``rule_type`` is ``mxid`` (one user) or ``homeserver`` (everyone on
-    it). ``tier`` is ``full``, or for an ``mxid`` row ``banned``, which
+    it). ``tier`` is ``full`` or ``matrix-only``, or for an ``mxid`` row ``banned``, which
     outranks a grant to their homeserver. ``granted_by``/``granted_at``
     are for the record only. ``domain`` is the handle domain the granted
     users' new identities go on (see ``bridge.domains``); ``None`` names

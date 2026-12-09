@@ -25,7 +25,7 @@ from bridge.spaces import (
     remove_room_from_space,
 )
 from bridge.synapse_client import SynapseError
-from bridge.third_party import is_local_user, may_use_bridge
+from bridge.third_party import is_local_user, may_enter_rooms, may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     someone in never follows the account for them -- only ``follow`` does
     that. Knocks from other homeservers are left for someone inside to
     answer, unless ``bridge.accept_federated_knocks`` is on or the knocker
-    has a grant to use the bridge (``bridge.third_party``)."""
+    has a grant, ``matrix-only`` included (``bridge.third_party``)."""
     if event.get("type") != "m.room.member" or (event.get("content") or {}).get("membership") != "knock":
         return False
     room_id = event.get("room_id", "")
@@ -84,7 +84,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     if (
         not is_local_user(config, knocker)
         and not config.bridge.accept_federated_knocks
-        and not await may_use_bridge(request.app, knocker)
+        and not await may_enter_rooms(request.app, knocker)
     ):
         return False
     remote = await repository.get_remote_account_for_room(room_id)
