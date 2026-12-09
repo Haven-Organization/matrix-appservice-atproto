@@ -19,6 +19,7 @@ import logging
 
 from fastapi import FastAPI
 
+from bridge.inviting import invite_after_creation, split_creation_invites
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -46,11 +47,14 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
     if existing is not None:
         return existing
     config = app.state.config
+    # A user an additional domain's bot invites (see bridge.inviting) is
+    # invited once the space exists.
+    invite_now, invite_later = await split_creation_invites(app, _bot(app), [matrix_user_id])
     try:
         space_room_id = await app.state.synapse.create_room(
             as_user_id=_bot(app),
             name=config.bridge.space_name,
-            invite=[matrix_user_id],
+            invite=invite_now,
             avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
             room_type=_SPACE_ROOM_TYPE,
             power_level_users={matrix_user_id: 99},
@@ -60,6 +64,7 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
         return None
     await repository.set_user_space(matrix_user_id, space_room_id)
     logger.info("Created space %s for %s", space_room_id, matrix_user_id)
+    await invite_after_creation(app, space_room_id, invite_later, _bot(app))
     return space_room_id
 
 
@@ -144,16 +149,18 @@ async def replace_user_space(app: FastAPI, matrix_user_id: str) -> str:
             predecessor["event_id"] = last
     except SynapseError:
         pass
+    invite_now, invite_later = await split_creation_invites(app, bot, [matrix_user_id])
     new_space = await synapse.create_room(
         as_user_id=bot,
         name=config.bridge.space_name,
-        invite=[matrix_user_id],
+        invite=invite_now,
         avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
         room_type=_SPACE_ROOM_TYPE,
         power_level_users={matrix_user_id: 99},
         predecessor=predecessor,
     )
     await repository.set_user_space(matrix_user_id, new_space)
+    await invite_after_creation(app, new_space, invite_later, bot)
     for child, content in children.items():
         await _set_space_child(app, space_room_id=new_space, child_room_id=child, add=True, order=content.get("order"))
         await _set_space_child(app, space_room_id=old_space, child_room_id=child, add=False)

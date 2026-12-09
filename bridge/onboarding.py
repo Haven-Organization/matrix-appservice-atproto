@@ -30,5 +30,6 @@ async def ensure_user_rooms(app: FastAPI, account: Account) -> dict[str, str | N
         await add_room_to_space(app, user, remote.room_id)
     for room_id in (space, notifications, account.profile_room_id):
         if room_id:
-            await invite_to_room(app, room_id, user)
+            # The notifications room is already the right bot's own.
+            await invite_to_room(app, room_id, user, via_domain_bot=room_id != notifications)
     return {"space": space, "notifications": notifications, "profile": account.profile_room_id}

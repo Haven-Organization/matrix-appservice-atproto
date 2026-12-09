@@ -48,7 +48,7 @@ from bridge.chat import (
     maybe_start_chat_from_invite,
 )
 from bridge.repost_cards import maybe_publish_repost_card
-from bridge.commands import bot_mxid, is_bot_user, maybe_handle_command, notice
+from bridge.commands import bot_mxid, is_bot_user, is_own_bot, maybe_handle_command, notice
 from bridge.danger import maybe_handle_confirmation
 from bridge.domain_bots import domain_bots, forget_room, hs_tokens, record_room, room_bot, users_domain_bot
 from bridge.edit_bridge import maybe_publish_edit
@@ -58,6 +58,7 @@ from bridge.encrypted_media import handling as encrypted_media_handling
 from bridge.encrypted_media import maybe_handle_encrypted_media
 from bridge.encrypted_media import resolve as resolve_encrypted_media
 from bridge.interactions import maybe_handle_reaction, maybe_publish_reply
+from bridge.inviting import maybe_resync_invite_level
 from bridge.global_profile_sync import maybe_grant_sibling_power, maybe_handle_owner_profile_change
 from bridge.membership import maybe_handle_join, maybe_handle_knock, maybe_handle_leave
 from bridge.profile_posts import maybe_handle_profile_room_state, maybe_handle_redaction, maybe_publish_profile_post
@@ -114,6 +115,10 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
     inviter = event.get("sender", "")
     synapse = request.app.state.synapse
     if invited != bot:
+        if _from_the_bridge(config, inviter):
+            # Let in to invite its own users (see bridge.inviting): silently.
+            await _join_for_the_bridge(request, room_id, invited, inviter)
+            return True
         if not await _join_as_domain_bot(request, room_id, invited, inviter):
             return True
     else:
@@ -158,12 +163,42 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
     return True
 
 
+def _from_the_bridge(config: Any, sender: str) -> bool:
+    """The primary bot, another of this bridge's bots, or one of its ghosts
+    (of the primary server name)."""
+    if is_own_bot(config, sender):
+        return True
+    localpart, _, server = sender.partition(":")
+    return localpart.startswith(f"@{config.appservice.user_prefix}") and server == config.synapse.server_name
+
+
+async def _join_for_the_bridge(request: Request, room_id: str, domain_bot: str, inviter: str) -> None:
+    """A domain bot invited by the bridge itself, so it can invite its own
+    users there (``bridge.inviting``, which may have joined it already): it
+    joins without a word and never leaves. The room is never recorded as
+    the domain bot's, so the primary bot keeps acting as itself there."""
+    try:
+        await request.app.state.synapse.join_room(room_id, as_user_id=domain_bot)
+    except SynapseError:
+        logger.info("Could not join %s as %s on invite from %s", room_id, domain_bot, inviter, exc_info=True)
+
+
+async def _joined_already(request: Request, room_id: str, user_id: str) -> bool:
+    try:
+        member = await request.app.state.synapse.get_room_state(room_id, "m.room.member", user_id, as_user_id=user_id)
+    except SynapseError:
+        return False  # not readable before joining
+    return (member or {}).get("membership") == "join"
+
+
 async def _join_as_domain_bot(request: Request, room_id: str, domain_bot: str, inviter: str) -> bool:
     """Join ``room_id`` as ``domain_bot`` and make it the bot there,
     unless the primary bot is in it already (a room the bridge manages,
     say): then it leaves again, and the primary bot stays the one that
-    answers. True if it is the bot there now."""
+    answers, unless it had joined before this invite (to invite its own
+    users there, see ``bridge.inviting``). True if it is the bot there now."""
     synapse = request.app.state.synapse
+    was_joined = await _joined_already(request, room_id, domain_bot)
     try:
         await synapse.join_room(room_id, as_user_id=domain_bot)
     except SynapseError:
@@ -175,6 +210,8 @@ async def _join_as_domain_bot(request: Request, room_id: str, domain_bot: str, i
     except SynapseError:
         members = []
     if primary in members:
+        if was_joined:
+            return False
         try:
             await synapse.leave_room(room_id, as_user_id=domain_bot)
         except SynapseError:
@@ -197,6 +234,9 @@ async def handle_event(request: Request, event: dict[str, Any]) -> None:
 
 async def _handle_event(request: Request, event: dict[str, Any]) -> None:
     """Give ``event`` to the first handler that claims it."""
+    # In the background, claiming nothing: a person's membership change is
+    # when a room's invite level is brought into line (see bridge.inviting).
+    maybe_resync_invite_level(request.app, event)
     if await maybe_accept_invite(request, event):
         return
     # Before anything that could publish or answer it: a confirmation of an

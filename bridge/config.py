@@ -148,6 +148,12 @@ class BridgeSection:
     # The same for a local user's own Profile Room, where only its owner's
     # knock is let in.
     local_profile_room_join_rule: str = "knock"
+    # The power level needed to invite people into new Profile Rooms the
+    # bridge makes for local users (0 to 100). The default 10 is Haven's
+    # "Trusted" level; existing rooms it made follow when someone joins or leaves.
+    profile_room_invite_level: int = 10
+    # The same for new Remote User Rooms (not chat rooms).
+    ghost_room_invite_level: int = 10
     # Give Remote User Rooms history_visibility: world_readable, so their
     # posts and profile can be previewed without joining. Off by default.
     world_readable_remote_rooms: bool = False
@@ -447,6 +453,15 @@ def _video_conversion_max_mb(bridge_raw: dict) -> float:
     return parsed
 
 
+def _invite_level(bridge_raw: dict, key: str) -> int:
+    """``bridge.profile_room_invite_level``/``ghost_room_invite_level``: a
+    power level from 0 to 100."""
+    value = bridge_raw.get(key, 10)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100:
+        raise ConfigError(f"bridge.{key} must be a whole number from 0 to 100, got {value!r}")
+    return value
+
+
 def _additional_domains(bridge_raw: dict[str, Any], primary_domain: str, primary_base_url: str) -> tuple[AdditionalDomain, ...]:
     try:
         return additional_domains.parse(
@@ -548,6 +563,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),
         ghost_room_join_rule=ghost_room_join_rule,
         local_profile_room_join_rule=local_profile_room_join_rule,
+        profile_room_invite_level=_invite_level(bridge_raw, "profile_room_invite_level"),
+        ghost_room_invite_level=_invite_level(bridge_raw, "ghost_room_invite_level"),
         world_readable_remote_rooms=bool(bridge_raw.get("world_readable_remote_rooms", False)),
         accept_federated_knocks=bool(bridge_raw.get("accept_federated_knocks", False)),
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),

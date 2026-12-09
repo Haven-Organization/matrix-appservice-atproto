@@ -126,7 +126,7 @@ Enables the operator HTTP endpoints under `/_bridge/admin` (create an account, w
 
 ### Room access
 
-Same settings, names and defaults as matrix-appservice-activitypub. Existing rooms are brought into line with them when the bridge starts, and a single Remote User Room at once by `]refresh`.
+Same settings, names and defaults as matrix-appservice-activitypub. Existing rooms are brought into line with them when the bridge starts, and a single Remote User Room at once by `]refresh`; the invite levels are the exception, applied lazily as described below.
 
 #### `bridge.ghost_room_join_rule`
 
@@ -139,6 +139,18 @@ Join rule of a Remote User Room. With `knock`, anyone on this homeserver can ask
 **Default:** `knock`. One of `knock`, `invite`, `public`.
 
 Join rule of a local user's Profile Room. With `knock`, only the owner's own knock is let in, so they can always get back in; anyone else has to be invited by someone inside.
+
+#### `bridge.profile_room_invite_level`
+
+**Default:** `10`. A whole number from 0 to 100.
+
+The power level needed to invite people into a local user's Profile Room. The default is Haven's "Trusted" level, so a visitor can't invite others but the owner (99) and anyone they trust can. New rooms are created with it; an existing room the bridge made is brought into line the next time someone joins or leaves it (at most once every 6 hours per room), and nobody else's power level changes. A room adopted as a Profile Room (an existing room made your profile) is never changed.
+
+#### `bridge.ghost_room_invite_level`
+
+**Default:** `10`. A whole number from 0 to 100.
+
+The same for Remote User Rooms (not chat rooms): followers stay at 0, so they can't invite others in. Knocks are still let in by the room's ghost.
 
 #### `bridge.world_readable_remote_rooms`
 
@@ -164,7 +176,7 @@ If the homeserver forces encryption on new DMs, a notifications DM that comes ou
 
 **Default:** `false`
 
-Keep one hidden "backstage" space that every ghost joins once, and give the rooms ghosts are brought into (Remote User Rooms, and Profile Rooms when a ghost replies in one) a `restricted`/`knock_restricted` join rule that allows that space's members in. A ghost then joins with one membership event instead of an invite plus a join. New Remote User Rooms are created that way; other rooms convert the first time a ghost needs in, keeping any rule already there and never touching a `public` room. A room whose join rule the bridge isn't allowed to change keeps using invites. Chat and notifications rooms are never changed. `adhoc_backfill_backstage_space.py` converts existing rooms up front. The space's room ID is kept in the bot's account data.
+Keep one hidden "backstage" space that every ghost joins once, and give the rooms ghosts are brought into (Remote User Rooms, and Profile Rooms when a ghost replies in one) a `restricted`/`knock_restricted` join rule that allows that space's members in. A ghost then joins with one membership event instead of an invite plus a join. New Remote User Rooms are created that way; other rooms convert the first time a ghost needs in, keeping any rule already there and never touching a `public` room. A room whose join rule the bridge isn't allowed to change keeps using invites. Chat and notifications rooms are never changed. `adhoc_backfill_backstage_space.py` converts existing rooms up front. The space's room ID is kept in the bot's account data. The bots of [`bridge.additional_domains`](#bridgeadditional_domains) join the space too (at startup, and when this is turned on), so they can get into those rooms to invite their own users.
 
 #### `bridge.widget_requests_per_minute`
 
@@ -186,7 +198,7 @@ A list of more domains this bridge serves, each at its own address (`public_base
 
 Users of that homeserver get their handles on that domain (`@alice:example.com` gets `alice.example.com`), once they may use the bridge: unless the entry is `same_homeserver`, they are users of another homeserver and need a grant ([`]allow`](COMMANDS.md#allow-mxidhomeserver-value)). A grant to users of any other homeserver may also choose this domain (`]allow ... domain example.com`): their new identities then get handles here, with their homeserver after their name as anywhere else (`alice--matrix-org.example.com`), so a plain name here is only ever this domain's own users'. As for `bridge.domain`, that takes a wildcard DNS record and TLS certificate for `*.<domain>` routed to this bridge with the `Host` header kept. Those handle hostnames answer only handle resolution (`/.well-known/atproto-did`) and the bridge's routing check; everything else there answers 404. The same reserved names apply on every domain, and the labels the bridge's own addresses occupy are kept on each. The additional domain's `public_base_url` is the PDS address of the identities on that domain: one created there names it in its DID document, and to the network it is a PDS of its own, with its own `did:web`, `describeServer`, repositories and firehose, answering only for its own accounts (relays are asked to crawl it too). It also serves the widget (`/widget` and `/widget/...`), and the widget in the rooms of this domain's users loads from it (at startup the bridge moves one still loading from another of its addresses); every other path there answers 404. Identities created before keep the address they were registered with, and the bridge goes on serving them there; a warning at startup lists any whose registered address differs from their domain's.
 
-An entry may also have a bot of its own: `as_token` and `hs_token` (both or neither) are the tokens of a second appservice registration whose only user is `@<appservice.bot_localpart>:<matrix_server_name>` (`@bluesky:example.com`). That bot is then who the users of that server name talk to, and so do users of other homeservers whose grant puts their identities on this domain: it joins a room one of them invites it to, greets them there and answers commands, and it creates their notifications room (the bot DM). Everything else stays with the primary bot: Profile Rooms, ghosts, spaces and mirroring. The primary registration's user regexes must then be pinned to `synapse.server_name` (`python -m bridge.appservice` does that when any entry has a bot). [INSTALL.md](INSTALL.md#handles-on-more-domains) has an example registration.
+An entry may also have a bot of its own: `as_token` and `hs_token` (both or neither) are the tokens of a second appservice registration whose only user is `@<appservice.bot_localpart>:<matrix_server_name>` (`@bluesky:example.com`). That bot is then who the users of that server name talk to, and so do users of other homeservers whose grant puts their identities on this domain: it joins a room one of them invites it to, greets them there and answers commands, and it creates their notifications room (the bot DM). Everything else stays with the primary bot: Profile Rooms, ghosts, spaces and mirroring. The one exception is inviting: when one of its users is let into a Profile Room, Remote User Room or space (a knock, a follow, an import, a rejoin), this bot joins that room (through the backstage space if it can, otherwise invited by the bot or ghost there), gets the room's invite power level if it lacks it, invites them and stays. The room still belongs to the primary bot. Chat rooms are always invited to by their ghost. If the bot can't get in, the invite comes from the primary bot or ghost as before. The primary registration's user regexes must then be pinned to `synapse.server_name` (`python -m bridge.appservice` does that when any entry has a bot). [INSTALL.md](INSTALL.md#handles-on-more-domains) has an example registration.
 
 `same_homeserver` says `matrix_server_name` is another name of the bridge's own homeserver (one homeserver serving several server names). Its users are then local users like those of `synapse.server_name`: no grant needed, and their widget sign-in is checked with the bridge's own homeserver. It defaults to true for an entry with a bot's tokens and false otherwise.
 
@@ -524,4 +536,4 @@ The widget's Admin, Settings page lists every setting with its current value and
 
 Not editable there, only in `config.yaml`: secrets (tokens, passwords, the Postgres DSN, whose values are never shown), deployment settings (`bridge.domain`, `public_base_url`, listen address, `internal_base_url`, `synapse.*`, `appservice.registration_path`, `id`, `user_prefix`, `bot_localpart`, `storage.*`, the PLC directory, AppView and chat service addresses), settings read only at startup (`atproto.jetstream_urls`, `logging.level`), and privilege settings (`bridge.admins`, `bridge.allow_db_setting_overrides`, `synapse.admin_token`).
 
-Changing the room access settings or `set_msc4501_profile_room`/`msc4503_external_handle` updates every existing room in the background, as a restart would. Changing `chat_poll_seconds` or `chat_allow_incoming` republishes every account's chat declaration. The bot's name and avatar, the handle rules and the relays are applied right away.
+Changing the room access settings or `set_msc4501_profile_room`/`msc4503_external_handle` updates every existing room in the background, as a restart would. The two invite levels are the exception: an existing room the bridge made follows them the next time someone joins or leaves it. Turning on `backstage_space_enabled` adds the additional domains' bots to the backstage space. Changing `chat_poll_seconds` or `chat_allow_incoming` republishes every account's chat declaration. The bot's name and avatar, the handle rules and the relays are applied right away.

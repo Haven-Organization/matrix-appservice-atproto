@@ -107,13 +107,15 @@ def _bool_field(
 
 def _int_field(
     key: str, section: str, field_name: str, label: str, description: str,
-    *, editable: bool = True, sensitive: bool = False, minimum: int | None = None,
+    *, editable: bool = True, sensitive: bool = False, minimum: int | None = None, maximum: int | None = None,
 ) -> BridgeSettingDefinition:
     def _parse(value: Any) -> int:
         if isinstance(value, bool) or not isinstance(value, int):
             raise SettingError(f'"{key}" must be a whole number.')
         if minimum is not None and value < minimum:
             raise SettingError(f'"{key}" must be at least {minimum}.')
+        if maximum is not None and value > maximum:
+            raise SettingError(f'"{key}" must be at most {maximum}.')
         return value
 
     return BridgeSettingDefinition(
@@ -278,6 +280,8 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.use_msc4069_inhibit_propagation", "bridge", "use_msc4069_inhibit_propagation", "MSC4069 profile updates", "When a ghost's name and avatar change together, send one member event per room instead of two. Needs MSC4069 on the homeserver (experimental in Synapse)."),
         _enum_field("bridge.ghost_room_join_rule", "bridge", "ghost_room_join_rule", "Remote User Room join rule", "Join rule of a Remote User Room. Existing rooms are updated right away.", _JOIN_RULES),
         _enum_field("bridge.local_profile_room_join_rule", "bridge", "local_profile_room_join_rule", "Profile Room join rule", "Join rule of a local user's own Profile Room. Existing rooms are updated right away.", _JOIN_RULES),
+        _int_field("bridge.profile_room_invite_level", "bridge", "profile_room_invite_level", "Profile Room invite level", "The power level needed to invite people into a local user's Profile Room. Applied to new rooms, and to existing ones the bridge made the next time someone joins or leaves. 10 is Haven's \"Trusted\" level.", minimum=0, maximum=100),
+        _int_field("bridge.ghost_room_invite_level", "bridge", "ghost_room_invite_level", "Remote User Room invite level", "The power level needed to invite people into a Remote User Room (not chat rooms). Applied to new rooms, and to existing ones the bridge made the next time someone joins or leaves.", minimum=0, maximum=100),
         _bool_field("bridge.world_readable_remote_rooms", "bridge", "world_readable_remote_rooms", "World-readable remote rooms", "Let Remote User Rooms be previewed without joining. Existing rooms are updated right away."),
         _bool_field("bridge.accept_federated_knocks", "bridge", "accept_federated_knocks", "Accept federated knocks", "Let in knocks from users on other homeservers too, not just this one."),
         _bool_field("bridge.backstage_space_enabled", "bridge", "backstage_space_enabled", "Backstage space", "Keep one hidden space every ghost joins once, so ghosts can join bridge rooms without an invite each time."),
@@ -466,6 +470,7 @@ async def reapply_settings(app: FastAPI, previous: BridgeConfig) -> None:
     current ``app.state.config``. Everything else reads the config afresh."""
     # Imported here: these modules import much of the bridge, and
     # bridge.server imports this module through bridge.widget.
+    from bridge.backstage_space import join_domain_bots_to_backstage_space
     from bridge.chat import ensure_all_declarations
     from bridge.domains import refresh_grant_domains
     from bridge.follows import run_in_background
@@ -487,6 +492,10 @@ async def reapply_settings(app: FastAPI, previous: BridgeConfig) -> None:
         run_in_background(app, _logged(apply_room_settings(app), "Applying changed room settings"))
     if changed & _CHAT_KEYS:
         run_in_background(app, _logged(ensure_all_declarations(app), "Republishing chat declarations"))
+    if "bridge.backstage_space_enabled" in changed and config.bridge.backstage_space_enabled:
+        run_in_background(
+            app, _logged(join_domain_bots_to_backstage_space(app), "Adding the domain bots to the backstage space")
+        )
 
 
 async def _logged(coroutine, what: str) -> None:

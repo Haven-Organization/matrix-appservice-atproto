@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI
 
 from bridge.atproto.identity import RemoteIdentity
+from bridge.inviting import invite_into_bridge_room
 from bridge.pds import PdsError, Write
 from bridge.remote_accounts import backfill, ensure_remote_account
 from bridge.repository import Account, RemoteAccount
@@ -44,11 +45,17 @@ def _bot(app: FastAPI) -> str:
     return f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
 
-async def invite_to_room(app: FastAPI, room_id: str, user_id: str) -> None:
+async def invite_to_room(app: FastAPI, room_id: str, user_id: str, *, via_domain_bot: bool = True) -> None:
+    """Invite ``user_id`` unless they're in already: from the bot, or for
+    a user of an additional domain from that domain's bot (see
+    ``bridge.inviting``) unless ``via_domain_bot`` is False."""
     synapse = app.state.synapse
     try:
         if user_id not in await synapse.get_joined_members(room_id, as_user_id=_bot(app)):
-            await synapse.invite_user(room_id, user_id, as_user_id=_bot(app))
+            if via_domain_bot:
+                await invite_into_bridge_room(app, room_id, user_id, _bot(app))
+            else:
+                await synapse.invite_user(room_id, user_id, as_user_id=_bot(app))
     except SynapseError as exc:
         # M_FORBIDDEN here is typically "already invited".
         logger.info("Invite of %s to %s: %s", user_id, room_id, exc)

@@ -15,6 +15,7 @@ from fastapi import Request
 from bridge.commands import bot_mxid, is_bot_user
 from bridge.domain_bots import forget_room, room_bot
 from bridge.follows import unfollow
+from bridge.inviting import invite_into_bridge_room
 from bridge.notifications import NOTIFIED_EVENTS
 from bridge.posters import poster_room_account
 from bridge.spaces import (
@@ -57,7 +58,8 @@ async def _welcome_to_profile_room(request: Request, *, room_id: str, joined_use
 async def maybe_handle_knock(request: Request, event: dict) -> bool:
     """Returns True if this was someone knocking on a room the bridge
     manages, as in matrix-appservice-activitypub: a knock on any Remote
-    User Room is let in (invited by the room's ghost), and a knock on a
+    User Room is let in (invited by the room's ghost, or for a user of an
+    additional domain by that domain's bot, see ``bridge.inviting``), and a knock on a
     local user's Profile Room only if it is that user's own, or they may
     post there (``bridge.posters``, from any server). Letting
     someone in never follows the account for them -- only ``follow`` does
@@ -75,7 +77,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     if await poster_room_account(request.app, knocker, room_id) is not None:
         # Someone allowed to post as the room's identity, from any server.
         try:
-            await request.app.state.synapse.invite_user(room_id, knocker, as_user_id=bot_mxid(config))
+            await invite_into_bridge_room(request.app, room_id, knocker, bot_mxid(config))
         except SynapseError:
             logger.warning("Could not let %s into %s", knocker, room_id, exc_info=True)
         return True
@@ -94,7 +96,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
             return False
         inviter = bot_mxid(config)
     try:
-        await request.app.state.synapse.invite_user(room_id, knocker, as_user_id=inviter)
+        await invite_into_bridge_room(request.app, room_id, knocker, inviter)
     except SynapseError:
         logger.warning("Could not let %s into %s", knocker, room_id, exc_info=True)
     return True

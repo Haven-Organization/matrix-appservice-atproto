@@ -57,6 +57,12 @@ bridge:
   # or as an ordinary room (false). Applies to new rooms only.
   # notifications_room_as_dm: true
 
+  # The power level needed to invite people into new Profile Rooms (0 to
+  # 100); 10 is Haven's "Trusted" level. Rooms it made follow lazily.
+  # profile_room_invite_level: 10
+  # The same for new Remote User Rooms (not chat rooms).
+  # ghost_room_invite_level: 10
+
   # The largest video (MB) converted to MP4 when Bluesky can't play its
   # format; larger ones go out as a link card. 0 turns conversion off.
   # video_conversion_max_mb: 10

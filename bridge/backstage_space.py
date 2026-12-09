@@ -17,6 +17,9 @@ old invite flow runs as before. Chat rooms, notifications rooms and users'
 spaces never have ghosts brought in through here, so they keep their
 invite-only rules.
 
+Additional domains' bots join the space too (``join_domain_bots_to_backstage_space``),
+so they can get into those rooms the same way to invite their own users.
+
 The space's room ID is kept in the bot's own Matrix account data rather
 than the bridge database, since it is Matrix state the bridge can read
 back at any time.
@@ -29,6 +32,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge.domain_bots import domain_bots
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -106,7 +110,7 @@ async def close_backstage_space(app: FastAPI, space_room_id: str, join_rule: str
 
 
 async def join_ghost_to_backstage_space(app: FastAPI, ghost: str) -> bool:
-    """Make ``ghost`` a member of the backstage space (the bot invites, the
+    """Make ``ghost`` (or an additional domain's bot) a member of the backstage space (the bot invites, the
     ghost joins; paid once per ghost rather than once per room). Safe to
     repeat. Returns whether the ghost is a member afterwards; False also
     when the feature is off."""
@@ -128,6 +132,21 @@ async def join_ghost_to_backstage_space(app: FastAPI, ghost: str) -> bool:
         logger.warning("Could not add %s to the backstage space", ghost, exc_info=True)
         return False
     return True
+
+
+async def join_domain_bots_to_backstage_space(app: FastAPI) -> int:
+    """Make every additional domain's bot (``bridge.domain_bots``) a member
+    of the backstage space, as each ghost is, so it can join the bridge's
+    rooms without an invite when it has to invite its own users there (see
+    ``bridge.inviting``). Run at startup and when the feature is switched
+    on. Safe to repeat. Returns how many are members afterwards."""
+    if not _enabled(app):
+        return 0
+    joined = 0
+    for bot in domain_bots(app.state.config):
+        if await join_ghost_to_backstage_space(app, bot):
+            joined += 1
+    return joined
 
 
 async def creation_join_rule(app: FastAPI, join_rule: str) -> tuple[str, list[dict[str, Any]] | None]:

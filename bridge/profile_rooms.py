@@ -11,6 +11,7 @@ import logging
 
 from fastapi import FastAPI
 
+from bridge.inviting import invite_after_creation, split_creation_invites
 from bridge.msc4501 import (
     SOCIAL_PROFILE_ROOM_TYPE,
     SOCIAL_PROFILE_USER_ID_POWER_LEVEL,
@@ -77,11 +78,14 @@ async def create_profile_room(
     """Create a Profile Room for ``account`` and bind it. Raises
     ``SynapseError`` if the room can't be made."""
     owner = account.matrix_user_id
+    # Whoever an additional domain's bot invites (see bridge.inviting) is
+    # invited once the room exists.
+    invite_now, invite_later = await split_creation_invites(app, _bot(app), invite if invite is not None else [owner])
     room_id = await app.state.synapse.create_room(
         as_user_id=_bot(app),
         name=name,
         topic=topic,
-        invite=invite if invite is not None else [owner],
+        invite=invite_now,
         avatar_mxc=avatar_mxc,
         room_type=SOCIAL_PROFILE_ROOM_TYPE,
         # One below the bot (the creator): the owner can change the name,
@@ -91,9 +95,11 @@ async def create_profile_room(
         # MSC4501's own guidance: otherwise any moderator, not just the
         # bot, could reassign whose profile this room is.
         power_level_events={SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
+        invite_level=getattr(app.state.config.bridge, "profile_room_invite_level", 10),
         predecessor=predecessor,
         join_rule=app.state.config.bridge.local_profile_room_join_rule,
     )
     logger.info("Created Profile Room %s for %s", room_id, owner)
+    await invite_after_creation(app, room_id, invite_later, _bot(app))
     await add_bridge_widget(app, room_id, owner)
     return await bind_profile_room(app, account, room_id)

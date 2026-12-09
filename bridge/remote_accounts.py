@@ -364,6 +364,9 @@ async def create_remote_room(
         # followers stay at the default.
         power_level_users={ghost: 100},
         power_level_events={SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
+        # Who may invite: by default Haven's "Trusted" level, so a follower
+        # can't invite people in.
+        invite_level=getattr(app.state.config.bridge, "ghost_room_invite_level", 10),
         predecessor=predecessor,
         join_rule=join_rule,
         join_rule_allow=join_rule_allow,

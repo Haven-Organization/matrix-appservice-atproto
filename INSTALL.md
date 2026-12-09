@@ -265,7 +265,7 @@ With `bridge.additional_domains` (see [CONFIG.md](CONFIG.md#bridgeadditional_dom
 
 #### A bot of its own on that domain
 
-If the homeserver serves the additional domain's `matrix_server_name` too, its users can talk to a bot on their own server name (`@bluesky:example.com`) instead of the primary one (`@bluesky:example.org`). That bot is a second appservice registration, sent to the same bridge: it joins rooms those users invite it to, answers their commands there, and creates their notifications room. Everything else stays with the primary bot.
+If the homeserver serves the additional domain's `matrix_server_name` too, its users can talk to a bot on their own server name (`@bluesky:example.com`) instead of the primary one (`@bluesky:example.org`). That bot is a second appservice registration, sent to the same bridge: it joins rooms those users invite it to, answers their commands there, and creates their notifications room. Everything else stays with the primary bot, except that this bot joins a Profile Room, Remote User Room or space to invite its own users there (and stays).
 
 1. Generate two more tokens (`python3 -c 'import secrets; print(secrets.token_hex(32))'`, twice) and put them in that entry as `as_token` and `hs_token`.
 2. Write the second registration file, for example `appservice-registration-example-com.yaml`:

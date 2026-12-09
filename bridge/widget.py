@@ -63,6 +63,7 @@ from bridge.commands import (
 )
 from bridge import grants
 from bridge.follows import invite_to_room, run_in_background
+from bridge.inviting import invite_into_bridge_room
 from bridge.global_profile_sync import GLOBAL_BANNER_FIELD, global_profile, sibling_bots
 from bridge import new_profile as new_profile_flow
 from bridge.post_mirroring import import_post
@@ -908,8 +909,13 @@ async def widget_rejoin_room(request: Request) -> JSONResponse:
     room_id = await _recovery_room_id(request, user, kind)
     if room_id is None:
         raise HTTPException(404, "That room hasn't been created yet")
+    bot = bot_mxid(request.app.state.config)
     try:
-        await request.app.state.synapse.invite_user(room_id, user, as_user_id=bot_mxid(request.app.state.config))
+        if kind == "notifications":
+            # Already the right bot's own room.
+            await request.app.state.synapse.invite_user(room_id, user, as_user_id=bot)
+        else:
+            await invite_into_bridge_room(request.app, room_id, user, bot)
     except SynapseError as exc:
         raise HTTPException(502, "The homeserver refused that invite, try again.") from exc
     return JSONResponse({"ok": True})
@@ -1069,8 +1075,13 @@ async def widget_admin_room_invite(request: Request) -> JSONResponse:
     room_id = room_in(str(body.get("room") or "")) if isinstance(body, dict) else None
     if room_id is None or not room_id.startswith("!"):
         raise HTTPException(400, "That isn't a room ID.")
+    bot = bot_mxid(request.app.state.config)
     try:
-        await request.app.state.synapse.invite_user(room_id, user, as_user_id=bot_mxid(request.app.state.config))
+        if await request.app.state.repository.get_chat_room_for_room(room_id) is not None:
+            # A chat room: its ghost and the bot invite, never a domain bot.
+            await request.app.state.synapse.invite_user(room_id, user, as_user_id=bot)
+        else:
+            await invite_into_bridge_room(request.app, room_id, user, bot)
     except SynapseError as exc:
         if exc.errcode == "M_FORBIDDEN" and "already in the room" in str(exc).lower():
             raise HTTPException(409, "You're already in that room.") from exc

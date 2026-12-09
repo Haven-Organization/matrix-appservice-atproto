@@ -8,7 +8,8 @@ talk to: the room they invite it to, and the bot DM (notifications room)
 the bridge makes for them, are its rooms. So do users of other homeservers
 whose grant puts their identities on that domain (``users_domain_bot``).
 Everything else (Profile Rooms, ghosts, spaces, mirroring) stays with the
-primary bot.
+primary bot. The bot only joins those rooms to invite its own users there
+(``bridge.inviting``), and they never become its rooms.
 
 The rooms a domain bot is in for the bridge are kept in ``bridge_state``
 (``domain_bot_room:<room ID>`` -> the bot's MXID) and handed to the

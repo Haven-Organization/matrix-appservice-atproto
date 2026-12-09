@@ -205,6 +205,7 @@ class SynapseClient:
         room_type: str | None = None,
         power_level_users: dict[str, int] | None = None,
         power_level_events: dict[str, int] | None = None,
+        invite_level: int | None = None,
         is_direct: bool = False,
         preset: str = "private_chat",
         predecessor: dict[str, str] | None = None,
@@ -223,7 +224,8 @@ class SynapseClient:
         ``knock_restricted`` join rule.
 
         ``power_level_users``/``power_level_events`` are applied on top of
-        the defaults. The creator must not be given a level in a v12+ room
+        the defaults, and ``invite_level``, if given, is the room's
+        ``invite`` power level. The creator must not be given a level in a v12+ room
         (the server rejects it: creators are implicitly above every level
         there) but MUST be listed in an older one (Synapse rejects a
         ``users`` override that omits them), so that is handled here.
@@ -266,6 +268,8 @@ class SynapseClient:
             override["users"] = users
         if power_level_events:
             override["events"] = dict(power_level_events)
+        if invite_level is not None:
+            override["invite"] = int(invite_level)
         if override:
             body["power_level_content_override"] = override
         result = await self._request("POST", "/_matrix/client/v3/createRoom", json_body=body, as_user_id=as_user_id)

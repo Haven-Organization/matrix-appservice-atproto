@@ -240,8 +240,8 @@ def test_invited_by_a_user_of_its_domain(env):
     grant(env, CAROL)
     assert run(maybe_accept_invite(env.request, invite("!carol:example.com", CAROL)))
     homeserver = env.homeserver
-    assert homeserver.calls[0][:3] == ("POST", "/_matrix/client/v3/join/!carol:example.com", DOMAIN_BOT)
-    assert homeserver.calls[0][3] == "as-domain"
+    first_post = next(call for call in homeserver.calls if call[0] == "POST")
+    assert first_post == ("POST", "/_matrix/client/v3/join/!carol:example.com", DOMAIN_BOT, "as-domain")
     assert domain_bots.room_bot(env.app, "!carol:example.com") == DOMAIN_BOT
     (welcome,) = homeserver.sent("!carol:example.com")
     assert welcome[:2] == (DOMAIN_BOT, "as-domain") and "]create profile" in welcome[2]["body"]
@@ -257,10 +257,15 @@ def test_invited_by_a_user_of_its_domain(env):
 
 def test_invited_by_anyone_else(env):
     grant(env, DAVE)
-    for room, inviter in (("!dave:matrix.org", DAVE), ("!alice:example.org", ALICE), ("!ghost:example.org", "@at_x:example.org")):
+    for room, inviter in (("!dave:matrix.org", DAVE), ("!alice:example.org", ALICE)):
         assert run(maybe_accept_invite(env.request, invite(room, inviter)))
         assert domain_bots.room_bot(env.app, room) == DOMAIN_BOT  # joined, as the primary bot would
         assert env.homeserver.sent(room) == []  # but no welcome
+    # A ghost of the bridge's: joined silently, never made the domain bot's room.
+    assert run(maybe_accept_invite(env.request, invite("!ghost:example.org", "@at_x:example.org")))
+    assert ("POST", "/_matrix/client/v3/join/!ghost:example.org", DOMAIN_BOT, "as-domain") in env.homeserver.calls
+    assert domain_bots.room_bot(env.app, "!ghost:example.org") is None
+    assert env.homeserver.sent("!ghost:example.org") == []
     # Still warned about an encrypted room, as the primary bot does.
     env.homeserver.encrypted.add("!secret:matrix.org")
     run(maybe_accept_invite(env.request, invite("!secret:matrix.org", DAVE)))

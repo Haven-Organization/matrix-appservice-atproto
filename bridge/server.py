@@ -31,6 +31,7 @@ from bridge.atproto.xrpc import is_pds_path, pds_error_handler, router as xrpc_r
 from bridge.bridge_settings import effective_config
 from bridge.config import BridgeConfig
 from bridge.commands import bot_mxid
+from bridge.backstage_space import join_domain_bots_to_backstage_space
 from bridge.domain_bots import domain_bots, load as load_domain_bots
 from bridge.global_profile_sync import profile_sync_loop
 from bridge.handle_provisioning import audit_handle_claims, matrix_user_exists
@@ -185,9 +186,10 @@ async def _announce_to_relays(pds: Pds, repository: BridgeRepository) -> None:
 
 
 async def _startup_room_passes(app: FastAPI) -> None:
-    """Bring existing rooms into line, one pass after another: their
-    settings, who still follows from them, and the widget."""
-    for room_pass in (apply_room_settings, unfollow_departed, add_missing_widgets):
+    """Bring existing rooms into line, one pass after another: the
+    additional domains' bots into the backstage space, the rooms' settings,
+    who still follows from them, and the widget."""
+    for room_pass in (join_domain_bots_to_backstage_space, apply_room_settings, unfollow_departed, add_missing_widgets):
         try:
             await room_pass(app)
         except Exception:

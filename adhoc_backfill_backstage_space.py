@@ -11,6 +11,11 @@ This script does the same for every existing room in one pass:
 Chat rooms, notifications rooms and users' spaces are left alone, as
 everywhere else in ``bridge.backstage_space``.
 
+Each additional domain's bot (``bridge.domain_bots``) is added to the space
+too, as the bridge itself does at startup, so it can join those rooms to
+invite its own users. It is always invited by the bot, even with
+``--public-join``.
+
 Run natively, as the bridge's own user:
 
     python adhoc_backfill_backstage_space.py [--public-join] [path/to/config.yaml]
@@ -36,11 +41,13 @@ import types
 from bridge.backstage_space import (
     close_backstage_space,
     ensure_backstage_space,
+    join_domain_bots_to_backstage_space,
     join_ghost_to_backstage_space,
     maybe_upgrade_join_rule,
     open_backstage_space_publicly,
 )
 from bridge.config import ConfigError, load_config
+from bridge.domain_bots import domain_bots
 from bridge.ghost_ids import did_for_ghost
 from bridge.storage import open_repository
 from bridge.synapse_client import SynapseClient, SynapseError
@@ -93,6 +100,8 @@ async def run(config_path: str | None, *, public_join: bool = False) -> int:
     synapse = SynapseClient(config.synapse.base_url, as_token=config.appservice.as_token)
     app = types.SimpleNamespace(state=types.SimpleNamespace(config=config, repository=repository, synapse=synapse))
     bot = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    # So requests acting as an additional domain's bot use its own token.
+    synapse.set_domain_bots(bot, {mxid: entry.as_token for mxid, entry in domain_bots(config).items()})
     try:
         space_room_id = await ensure_backstage_space(app)
         if space_room_id is None:
@@ -123,6 +132,11 @@ async def run(config_path: str | None, *, public_join: bool = False) -> int:
             for ghost in every_ghost:
                 if await join_ghost_to_backstage_space(app, ghost):
                     joined.add(ghost)
+
+        bots = len(domain_bots(config))
+        if bots:
+            in_space = await join_domain_bots_to_backstage_space(app)
+            print(f"{in_space} of {bots} additional domain bot(s) in the backstage space.")
 
         upgraded, skipped = 0, len(rooms) - len(ghosts_by_room)
         for room_id in ghosts_by_room:
