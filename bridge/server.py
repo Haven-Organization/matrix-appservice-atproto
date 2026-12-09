@@ -33,7 +33,7 @@ from bridge.config import BridgeConfig
 from bridge.commands import bot_mxid
 from bridge.domain_bots import domain_bots, load as load_domain_bots
 from bridge.global_profile_sync import profile_sync_loop
-from bridge.handle_provisioning import audit_handle_claims
+from bridge.handle_provisioning import audit_handle_claims, matrix_user_exists
 from bridge.bridge_info import refresh_all_bridge_info
 from bridge.chat import chat_loop, ensure_all_declarations
 from bridge.jetstream import JetstreamFeed, catch_up_loop
@@ -305,6 +305,7 @@ def create_app(
             public_base_url=config.bridge.public_base_url,
             plc_directory=config.atproto.plc_directory,
             relays=effective.atproto.relays,
+            user_exists=matrix_user_exists(app.state.synapse),
         )
         for account, endpoint, expected in await app.state.pds.accounts_on_other_endpoint():
             logger.warning(

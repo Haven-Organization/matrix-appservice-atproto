@@ -10,7 +10,8 @@ bot has no such audience.
 One notifications room per Matrix user, created when they first set up
 their identity so it is there waiting rather than arriving as a surprise
 invite later. For a user of an additional domain with a bot of its own,
-that bot creates it and is the one in it (see ``bridge.domain_bots``).
+or of another homeserver whose grant puts their identities on that
+domain, that bot creates it and is the one in it (see ``bridge.domain_bots``).
 It is a direct message with the bot unless ``bridge.notifications_room_as_dm``
 is off (see ``create_notifications_room``).
 
@@ -33,7 +34,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from bridge.domain_bots import domain_bot_for_user, record_room
+from bridge.domain_bots import record_room, users_domain_bot
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
 from bridge.synapse_client import SynapseError
@@ -127,7 +128,7 @@ async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | 
     if existing is not None:
         return existing
     config = app.state.config
-    creator = domain_bot_for_user(config, matrix_user_id) or _bot(app)
+    creator = await users_domain_bot(app, matrix_user_id) or _bot(app)
     try:
         room_id = await create_notifications_room(app, matrix_user_id, creator)
     except SynapseError:

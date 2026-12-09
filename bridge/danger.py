@@ -32,7 +32,7 @@ from bridge.admins import is_admin
 from bridge.atproto.identity import IdentityError, RemoteIdentity, resolve_account, resolve_did
 from bridge.chat import ensure_chat_room, ensure_declaration
 from bridge.bridge_info import PROTOCOL_ID
-from bridge.domain_bots import domain_bot_for_user, record_room
+from bridge.domain_bots import record_room, users_domain_bot
 from bridge.commands import _first_line, bot_mxid, is_bot_user, is_own_bot, notice, reply_target_event_id
 from bridge.follows import invite_to_room
 from bridge.handle_provisioning import HandleRejected
@@ -544,7 +544,7 @@ async def _execute_replace_room(request: Request, *, sender: str, room_id: str, 
             assert owner is not None
             # Made by an additional domain's bot for that domain's users,
             # as a new one would be (see bridge.notifications).
-            creator = domain_bot_for_user(config, owner) or bot
+            creator = await users_domain_bot(app, owner) or bot
             new_room_id = await create_notifications_room(app, owner, creator, predecessor=predecessor)
             if creator != bot:
                 await record_room(app, new_room_id, creator)

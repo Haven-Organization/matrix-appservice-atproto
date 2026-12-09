@@ -10,20 +10,56 @@ feature happens to create the account. Order of checks, cheapest first:
    user, or a grant) is decided before this, by ``bridge.third_party``.
 2. ``HandlePolicy.check``: syntax, and the reserved lists.
 3. Nobody else holds the label.
-4. ``HandleRoutingProber``: the hostname really reaches this bridge, i.e.
+4. The label isn't another Matrix user's name on that domain's homeserver
+   (``alice.example.org`` while ``@alice:example.org`` exists, for anyone
+   but that user), as the ActivityPub and Nostr bridges reserve them.
+5. ``HandleRoutingProber``: the hostname really reaches this bridge, i.e.
    no other service on the site already answers for that subdomain.
-5. The atomic claim itself (which re-decides 3 under a race).
+6. The atomic claim itself (which re-decides 3 under a race).
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Any, Awaitable, Callable
 
 from bridge.atproto.handle_probe import HandleRoutingProber, ProbeResult
 from bridge.atproto.handles import Rejection, RejectionKind
 from bridge.repository import BridgeRepository, HandleClaim
+from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
+
+# Whether a Matrix user exists (see ``matrix_user_exists``).
+UserExists = Callable[[str], Awaitable[bool]]
+
+
+def matrix_user_exists(synapse: Any) -> UserExists:
+    """A ``UserExists`` asking the homeserver for the user's profile: a
+    clear "not found" means no. A homeserver that won't say (a 403 for
+    hidden profiles, say) doesn't block the name, as in the Nostr bridge."""
+
+    async def exists(mxid: str) -> bool:
+        try:
+            await synapse.get_profile(mxid)
+        except SynapseError as exc:
+            if exc.status_code != 404:
+                logger.info("Couldn't tell whether %s exists (%s); allowing the name", mxid, exc)
+            return False
+        return True
+
+    return exists
+
+
+async def matrix_name_problem(policy, user_exists: UserExists | None, *, matrix_user_id: str, label: str) -> Rejection | None:
+    """Why ``label`` can't be ``matrix_user_id``'s because it is another
+    Matrix user's name on its domain's homeserver (check 4 above)."""
+    owner = policy.matrix_user_for_label(label)
+    if user_exists is None or owner is None or owner == matrix_user_id:
+        return None
+    if await user_exists(owner):
+        return Rejection(RejectionKind.TAKEN, f"'{policy.handle_for_label(label)}' is reserved for {owner}.")
+    return None
 
 
 class HandleRejected(Exception):
@@ -42,6 +78,7 @@ async def claim_handle_for_user(
     *,
     matrix_user_id: str,
     label: str | None = None,
+    user_exists: UserExists | None = None,
 ) -> HandleClaim:
     """Return ``matrix_user_id``'s claim on ``label`` (a stored label, see
     ``bridge.domains``; by default the one a bare "create profile" gives
@@ -52,7 +89,8 @@ async def claim_handle_for_user(
     ``audit_handle_claims`` for how that gets surfaced instead).
 
     ``policy`` is a ``bridge.domains.HandleDomains``. ``prober`` is
-    ``None`` when ``handles.verify_routing`` is off.
+    ``None`` when ``handles.verify_routing`` is off. ``user_exists``
+    (``None``: no check) tells whether another Matrix user has the name.
     """
     if not matrix_user_id.startswith("@") or ":" not in matrix_user_id:
         raise HandleRejected(Rejection(RejectionKind.INVALID, f"{matrix_user_id} is not a Matrix user."))
@@ -70,6 +108,10 @@ async def claim_handle_for_user(
     taken = Rejection(RejectionKind.TAKEN, f"'{policy.handle_for_label(label)}' is already another user's handle.")
     if existing is not None:
         raise HandleRejected(taken)
+
+    rejection = await matrix_name_problem(policy, user_exists, matrix_user_id=matrix_user_id, label=label)
+    if rejection is not None:
+        raise HandleRejected(rejection)
 
     if prober is not None:
         result = await prober.probe_host(policy.handle_for_label(label))

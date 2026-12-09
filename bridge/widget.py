@@ -66,6 +66,7 @@ from bridge.follows import invite_to_room, run_in_background
 from bridge.global_profile_sync import GLOBAL_BANNER_FIELD, global_profile, sibling_bots
 from bridge import new_profile as new_profile_flow
 from bridge.post_mirroring import import_post
+from bridge.handle_provisioning import matrix_name_problem, matrix_user_exists
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space, replace_user_space
 from bridge.synapse_client import SynapseError
@@ -255,6 +256,10 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
         claim = await app.state.repository.get_handle_claim(label)
         if claim is None or claim.matrix_user_id != user:
             rejection = policy.namespace_problem(user, label) or policy.check(label)
+            if rejection is None and claim is None:
+                rejection = await matrix_name_problem(
+                    policy, matrix_user_exists(app.state.synapse), matrix_user_id=user, label=label
+                )
             if rejection is not None:
                 problem = rejection.message
             elif claim is not None:

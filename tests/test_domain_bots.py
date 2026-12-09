@@ -10,6 +10,7 @@ Run with: python -m pytest tests
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -22,6 +23,8 @@ from bridge import appservice_routes, commands, domain_bots
 from bridge.appservice import build_registration
 from bridge.appservice_routes import maybe_accept_invite, router as appservice_router
 from bridge.config import load_config
+from bridge.danger import _execute_replace_room
+from bridge.domains import build_handle_domains, refresh_grant_domains
 from bridge.membership import maybe_handle_join, maybe_handle_leave
 from bridge.notifications import ensure_notifications_room
 from bridge.sqlite_repository import SqliteBridgeRepository
@@ -111,6 +114,7 @@ def env(tmp_path):
     app.state.config = config
     app.state.repository = repository
     app.state.synapse = synapse
+    app.state.handle_policy = build_handle_domains(config)
     app.include_router(appservice_router)
     run(domain_bots.load(app))
     return SimpleNamespace(app=app, config=config, synapse=synapse, homeserver=homeserver, repository=repository,
@@ -226,8 +230,10 @@ def invite(room_id, sender, *, direct=True):
             "event_id": "$invite", "content": {"membership": "invite", "is_direct": direct}}
 
 
-def grant(env, user):
-    run(env.repository.add_third_party_allow("mxid", user, "full", granted_by=ALICE, now="2026-01-01T00:00:00Z"))
+def grant(env, user, *, domain=None, rule_type="mxid", tier="full"):
+    run(env.repository.add_third_party_allow(rule_type, user, tier, granted_by=ALICE, now="2026-01-01T00:00:00Z",
+                                             domain=domain))
+    run(refresh_grant_domains(env.app))
 
 
 def test_invited_by_a_user_of_its_domain(env):
@@ -305,3 +311,78 @@ def test_registration_is_pinned_with_a_domain_bot(env, tmp_path):
     path.write_text(BASE_YAML)
     plain = build_registration(load_config(path))["namespaces"]["users"]
     assert [u["regex"] for u in plain] == ["@at_.*", "@bluesky"]
+
+
+def test_a_grant_on_its_domain_makes_a_third_party_its_user(env):
+    users_bot = lambda user: run(domain_bots.users_domain_bot(env.app, user))  # noqa: E731
+    assert users_bot(CAROL) == DOMAIN_BOT and users_bot(ALICE) is None
+    assert users_bot(DAVE) is None  # no grant
+    grant(env, DAVE)
+    assert users_bot(DAVE) is None  # granted, on the primary domain
+    grant(env, DAVE, domain="example.com")
+    assert users_bot(DAVE) == DOMAIN_BOT
+    grant(env, "@erin:example.net", domain="example.net")
+    assert users_bot("@erin:example.net") is None  # that domain has no bot
+    # A homeserver's grant naming the domain, but this one user banned.
+    grant(env, "matrix.org", rule_type="homeserver", domain="example.com")
+    assert users_bot("@frank:matrix.org") == DOMAIN_BOT
+    grant(env, "@frank:matrix.org", tier="banned")
+    assert users_bot("@frank:matrix.org") is None
+    # With third-party access off, nobody of another homeserver is anyone's.
+    config = env.config
+    env.app.state.config = dataclasses.replace(config, bridge=dataclasses.replace(config.bridge, third_party_access=False))
+    assert users_bot(DAVE) is None and users_bot(CAROL) == DOMAIN_BOT
+
+
+def test_a_third_party_granted_its_domain_is_welcomed_by_its_bot(env):
+    grant(env, DAVE, domain="example.com")
+    assert run(maybe_accept_invite(env.request, invite("!dave:matrix.org", DAVE)))
+    assert domain_bots.room_bot(env.app, "!dave:matrix.org") == DOMAIN_BOT
+    (welcome,) = env.homeserver.sent("!dave:matrix.org")
+    assert welcome[:2] == (DOMAIN_BOT, "as-domain") and "]create profile" in welcome[2]["body"]
+    # Banned, or of another homeserver with no grant: joined, but no welcome.
+    grant(env, "matrix.org", rule_type="homeserver", domain="example.com")
+    grant(env, "@frank:matrix.org", tier="banned")
+    for room, inviter in (("!frank:matrix.org", "@frank:matrix.org"), ("!gina:example.net", "@gina:example.net")):
+        assert run(maybe_accept_invite(env.request, invite(room, inviter)))
+        assert domain_bots.room_bot(env.app, room) == DOMAIN_BOT
+        assert env.homeserver.sent(room) == []
+
+
+def test_the_primary_bot_welcomes_granted_third_parties_only(env):
+    grant(env, DAVE)
+    for room, inviter in (("!dave:matrix.org", DAVE), ("!gina:example.net", "@gina:example.net")):
+        event = {**invite(room, inviter), "state_key": PRIMARY_BOT}
+        assert run(maybe_accept_invite(env.request, event))
+    (welcome,) = env.homeserver.sent("!dave:matrix.org")
+    assert welcome[0] == PRIMARY_BOT and "]create profile" in welcome[2]["body"]
+    assert env.homeserver.sent("!gina:example.net") == []
+
+
+def creates(env, since):
+    """The rooms created since call ``since``, but for spaces: (acting user, token)."""
+    homeserver = env.homeserver
+    return [
+        call[2:] for call, body in zip(homeserver.calls[since:], homeserver.bodies[since:])
+        if call[1].endswith("/createRoom") and (body.get("creation_content") or {}).get("type") != "m.space"
+    ]
+
+
+def test_a_third_party_granted_its_domain_gets_its_bot_dm(env):
+    grant(env, DAVE, domain="example.com")
+    room_id = run(ensure_notifications_room(env.app, DAVE))
+    assert creates(env, 0) == [(DOMAIN_BOT, "as-domain")]
+    assert domain_bots.room_bot(env.app, room_id) == DOMAIN_BOT
+    # Granted on the primary domain: the primary bot's, as before.
+    grant(env, "@erin:matrix.org")
+    before = len(env.homeserver.calls)
+    other = run(ensure_notifications_room(env.app, "@erin:matrix.org"))
+    assert domain_bots.room_bot(env.app, other) is None
+    assert creates(env, before) == [(PRIMARY_BOT, "as-secret")]
+
+    # Replaced: the new one is the domain bot's too.
+    before = len(env.homeserver.calls)
+    run(_execute_replace_room(env.request, sender=DAVE, room_id=room_id, args={}))
+    assert creates(env, before) == [(DOMAIN_BOT, "as-domain")]
+    new_room = run(env.repository.get_notifications_room(DAVE))
+    assert new_room != room_id and domain_bots.room_bot(env.app, new_room) == DOMAIN_BOT

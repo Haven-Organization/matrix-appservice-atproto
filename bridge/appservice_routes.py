@@ -50,7 +50,7 @@ from bridge.chat import (
 from bridge.repost_cards import maybe_publish_repost_card
 from bridge.commands import bot_mxid, is_bot_user, maybe_handle_command, notice
 from bridge.danger import maybe_handle_confirmation
-from bridge.domain_bots import domain_bot_for_user, domain_bots, forget_room, hs_tokens, record_room, room_bot
+from bridge.domain_bots import domain_bots, forget_room, hs_tokens, record_room, room_bot, users_domain_bot
 from bridge.edit_bridge import maybe_publish_edit
 from bridge.converted_video import maybe_handle_converted_video
 from bridge.encrypted_media import done_handling as encrypted_media_done
@@ -128,9 +128,10 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
 
     # A real local person, not a ghost inviting the bot into a chat room.
     is_local = not is_bot_user(config, inviter) and await may_use_bridge(request.app, inviter)
-    if invited != bot and domain_bot_for_user(config, inviter) != invited:
-        # An additional domain's bot is there for that domain's users only;
-        # anyone else gets what someone who may not use the bridge gets.
+    if invited != bot and await users_domain_bot(request.app, inviter) != invited:
+        # An additional domain's bot is there for that domain's users only
+        # (those a grant puts there included); anyone else gets what
+        # someone who may not use the bridge gets.
         is_local = False
     try:
         # With bot encryption on (bridge.e2ee), an encrypted room works fine

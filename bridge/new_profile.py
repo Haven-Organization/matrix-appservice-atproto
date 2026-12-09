@@ -49,7 +49,7 @@ from bridge.global_profile_sync import (
     turn_on,
     wait_for_sibling_grant,
 )
-from bridge.handle_provisioning import HandleRejected
+from bridge.handle_provisioning import HandleRejected, matrix_name_problem, matrix_user_exists
 from bridge.identities import limit_problem
 from bridge.msc4501 import SOCIAL_PROFILE_USER_ID_STATE_TYPE
 from bridge.onboarding import ensure_user_rooms
@@ -182,6 +182,10 @@ async def _identity_problem(app: FastAPI, user: str, wanted: NewProfile) -> tupl
     if claim is not None and claim.matrix_user_id != user:
         return f"'{policy.handle_for_label(label)}' is already another user's handle.", label
     rejection = policy.namespace_problem(user, label) or policy.check(label)
+    if rejection is None and claim is None:
+        rejection = await matrix_name_problem(
+            policy, matrix_user_exists(app.state.synapse), matrix_user_id=user, label=label
+        )
     if rejection is not None:
         return rejection.message, label
     return None, label

@@ -17,9 +17,9 @@ other label may contain ``--``, so theirs can never be a local user's.
 
 A grant may name a domain (``]allow ... domain example.com``): the
 granted users' new handles then go there instead. The user's own grant
-names it first, else their homeserver's. On an additional domain their
-labels are plain (``alice@example.com``), as that domain's own users'
-are; on the primary they keep the ``--`` form. Users of an additional
+names it first, else their homeserver's. Their labels keep the ``--``
+form there too (``alice--matrix-org@example.com``): a plain label on any
+domain is only ever that domain's own users'. Users of an additional
 domain's own homeserver stay on it whatever a grant says, and nothing
 moves an identity that already exists. The grants' domains are kept here
 in memory (``set_grants``), as these methods can't wait on the database:
@@ -127,6 +127,18 @@ class HandleDomains:
         if server == self.server_name:
             return self.domain
         return next((d for d, (entry, _p) in self._additional.items() if entry.matrix_server_name == server), None)
+
+    def matrix_user_for_label(self, label: str) -> str | None:
+        """The Matrix user whose name ``label`` is (``alice`` ->
+        ``@alice:<primary server name>``, ``alice@example.com`` -> ``@alice:``
+        that domain's ``matrix_server_name``), or ``None`` for a label on a
+        domain no longer configured. Someone else's Matrix name is theirs
+        here too, as in the other bridges (see ``bridge.handle_provisioning``)."""
+        local, domain = self.split(label)
+        if domain == self.domain:
+            return f"@{local}:{self.server_name}"
+        found = self._additional.get(domain)
+        return f"@{local}:{found[0].matrix_server_name}" if found is not None else None
 
     def user_domain(self, mxid: str) -> str:
         """The domain ``mxid``'s new handles are on: their homeserver's own,

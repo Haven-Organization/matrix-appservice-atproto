@@ -5,8 +5,10 @@ An entry of ``bridge.additional_domains`` with ``as_token`` and
 only user is the bot's localpart on that entry's ``matrix_server_name``
 (``@bluesky:example.com``). That bot is who the users of that server name
 talk to: the room they invite it to, and the bot DM (notifications room)
-the bridge makes for them, are its rooms. Everything else (Profile Rooms,
-ghosts, spaces, mirroring) stays with the primary bot.
+the bridge makes for them, are its rooms. So do users of other homeservers
+whose grant puts their identities on that domain (``users_domain_bot``).
+Everything else (Profile Rooms, ghosts, spaces, mirroring) stays with the
+primary bot.
 
 The rooms a domain bot is in for the bridge are kept in ``bridge_state``
 (``domain_bot_room:<room ID>`` -> the bot's MXID) and handed to the
@@ -23,6 +25,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.additional_domains import AdditionalDomain
+from bridge.third_party import is_third_party, may_use_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +54,23 @@ def domain_bot_for_user(config: Any, user_id: str) -> str | None:
         if entry.matrix_server_name == server:
             return bot
     return None
+
+
+async def users_domain_bot(app: FastAPI, user_id: str) -> str | None:
+    """The domain bot ``user_id`` talks to: their homeserver's
+    (``domain_bot_for_user``), or for a user of another homeserver who may
+    use the bridge, the bot of the additional domain their identities are
+    on (``HandleDomains.user_domain``, which a grant decides). ``None``:
+    the primary bot."""
+    config = app.state.config
+    own = domain_bot_for_user(config, user_id)
+    if own is not None:
+        return own
+    policy = getattr(app.state, "handle_policy", None)
+    if policy is None or not is_third_party(config, user_id) or not await may_use_bridge(app, user_id):
+        return None
+    domain = policy.user_domain(user_id)
+    return next((bot for bot, entry in domain_bots(config).items() if entry.domain == domain), None)
 
 
 def hs_tokens(config: Any) -> list[str]:
