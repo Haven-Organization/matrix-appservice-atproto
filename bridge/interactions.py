@@ -57,6 +57,7 @@ from bridge.msc4501 import (
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import PostRef, locate_post_by_event
 from bridge.post_mirroring import REPOST_COLLECTION, at_uri_to_url, matrix_event_link
+from bridge.posted_elsewhere import posted_elsewhere_owner
 from bridge.posters import posting_account
 from bridge.previews import build_preview_media_content, fetch_post_preview, quote_block, user_display
 from bridge.profile_posts import CARD_SOURCE_KEY, EVENT_CARD_KEY, publish_event_as_posts, reply_twin_published
@@ -354,8 +355,16 @@ async def maybe_publish_reply(request: Request, event: dict) -> bool:
     room_id = event.get("room_id", "")
     event_id = event.get("event_id", "")
     target_event = _reply_target(content)
-    if not target_event or not sender or not event_id or is_bot_user(config, sender):
+    if not target_event or not sender or not event_id:
         return False
+    if is_bot_user(config, sender):
+        # Only the room owner's reply made in another network's app, shown
+        # in their Profile Room by that network's bridge bot
+        # (bridge.posted_elsewhere), which then goes out as the owner's.
+        owner = await posted_elsewhere_owner(app, event)
+        if owner is None:
+            return False
+        sender = owner.matrix_user_id
     if "m.new_content" in content or message_addresses_bot(content, config):
         return False
     if message_for_other_bot(content, config):

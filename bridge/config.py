@@ -174,6 +174,10 @@ class BridgeSection:
     # given a grant by a bridge admin (]allow) may have identities and use
     # the bridge. Off: nobody of another homeserver may, whatever the grants.
     third_party_access: bool = True
+    # Publish a post its owner made in another network's app, shown in their
+    # Profile Room by another bridge's bot with the
+    # software.haven.posted_elsewhere marker, here too, as if posted from Matrix.
+    posts_from_other_apps: bool = True
     # How many Bluesky identities one Matrix user may have (]create profile
     # <id>). Bridge admins are never held to it.
     max_identities_per_user: int = 5
@@ -571,6 +575,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
         widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
         third_party_access=bool(bridge_raw.get("third_party_access", True)),
+        posts_from_other_apps=bool(bridge_raw.get("posts_from_other_apps", True)),
         max_identities_per_user=int(bridge_raw.get("max_identities_per_user", 5)),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         additional_domains=_additional_domains(bridge_raw, bridge_raw.get("domain") or "", _require(bridge_raw, "public_base_url", "bridge")),

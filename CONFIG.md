@@ -21,6 +21,7 @@ Bridge admins can also change most settings without a restart from the room widg
   - [Access and networking](#access-and-networking)
   - [Room access](#room-access)
   - [Publishing videos](#publishing-videos)
+  - [Posts from other apps](#posts-from-other-apps)
   - [Chat rooms](#chat-rooms)
   - [MSC4501 and related proposals](#msc4501-and-related-proposals)
   - [Bot encryption](#bot-encryption)
@@ -222,6 +223,14 @@ An entry may also have a bot of its own: `as_token` and `hs_token` (both or neit
 Bluesky plays only MP4 video. A video you post in another format (WebM, QuickTime) that is no larger than this is converted to MP4 and published as a native video. A larger one, or one that can't be converted, is published as a link card to the file, and the bot says in the post's thread that people on Bluesky may not be able to watch it. Needs `ffmpeg` (with libx264).
 
 The bridges listed in [`encrypted_media.bridges`](#encrypted_mediabridges) share one converted copy: they take turns in that order, waiting [`wait_seconds`](#encrypted_mediawait_seconds) per place, and the one that converts announces the copy to the others with a `software.haven.converted_video` event related to the post. Each bridge remembers the copy, so the same video posted again isn't converted again.
+
+### Posts from other apps
+
+#### `bridge.posts_from_other_apps`
+
+**Default:** `true`
+
+Publish a post its owner made in another network's app, shown in their Profile Room by another bridge's bot with the `software.haven.posted_elsewhere` marker, here too, as if posted from Matrix. Only a bot listed by exact MXID in [`appservice.other_bot_users`](#in-the-sample-config) is trusted with the marker, and only in the owner's own Profile Room; see [FEATURES.md](FEATURES.md#sharing-a-profile-room-with-other-bridges).
 
 ### Chat rooms
 

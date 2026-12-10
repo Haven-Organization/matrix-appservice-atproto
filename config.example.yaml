@@ -67,6 +67,11 @@ bridge:
   # format; larger ones go out as a link card. 0 turns conversion off.
   # video_conversion_max_mb: 10
 
+  # Publish a post its owner made in another network's app, shown in their
+  # Profile Room by another bridge's bot with the
+  # software.haven.posted_elsewhere marker, here too, as if posted from Matrix.
+  # posts_from_other_apps: true
+
   # How long a 🔁 reaction waits before reposting (0 to 10 seconds), so the
   # repost or quote record an MSC4501 client posts with it goes out alone.
   # repost_reaction_grace_seconds: 3

@@ -45,6 +45,11 @@ SOCIAL_FORMATTED_BODY_FIELD = "org.matrix.msc4501.social.formatted_body"
 # reposted" card in their Profile Room) show as that user's own.
 PER_MESSAGE_PROFILE_FIELD = "com.beeper.per_message_profile"
 
+# On a post its owner made in another network's app, which that network's
+# bridge bot shows in their Profile Room: {"user_id": owner, "network": ...}.
+# See bridge.posted_elsewhere.
+POSTED_ELSEWHERE_FIELD = "software.haven.posted_elsewhere"
+
 # The event TYPE proposed in place of m.room.message for a post. Unlike
 # every field above this is not additive: a client that has never heard of
 # it shows nothing at all. Hence bridge.use_msc4501_post_event_type, off by

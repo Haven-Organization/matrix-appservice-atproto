@@ -8,7 +8,9 @@
 - Changing the room's name, topic, avatar or banner updates the profile.
 
 Messages from those the owner allowed to post there (``bridge.posters``)
-are published the same way, as the room's identity. Nobody else's
+are published the same way, as the room's identity, and so are the
+owner's posts made in another network's app, shown here by that
+network's bridge bot (``bridge.posted_elsewhere``). Nobody else's
 messages in the room are ever published, and nothing here
 stores what was said: each record is written with a source pointing back
 at the Matrix event or room it came from (see ``bridge.matrix_records``).
@@ -53,6 +55,7 @@ from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.msc4501_records import REPLY, classify
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import PostRef, find_linked_post, locate_post_by_event
+from bridge.posted_elsewhere import posted_elsewhere_by
 from bridge.posters import is_poster, poster_may_change
 from bridge.profile_sync import PINNED_EVENTS_STATE_TYPE, sync_profile_record
 from bridge.repository import Account, BlobRow, PublishedMedia
@@ -373,7 +376,11 @@ async def maybe_publish_profile_post(request: Request, event: dict) -> bool:
         return False
     sender = event.get("sender", "")
     if sender != account.matrix_user_id and not await is_poster(repository, account, sender, config=request.app.state.config):
-        return False
+        # Or the owner's own post, made in another network's app and shown
+        # here by that network's bridge bot (bridge.posted_elsewhere): it
+        # goes out as the owner's, through every check below.
+        if not posted_elsewhere_by(request.app.state.config, event, account.matrix_user_id):
+            return False
     if not await may_use_bridge(request.app, account.matrix_user_id):
         return True  # a user of another homeserver whose access was taken away: parked (with their posters)
     # Belt and braces: the command handler runs first and consumes these,
