@@ -29,6 +29,7 @@ from bridge.admins import is_admin
 from bridge.commands import notice
 from bridge.danger import _warn
 from bridge.domains import refresh_grant_domains
+from bridge.pending_knocks import accept_pending_knocks_later
 from bridge.additional_domains import is_local_server
 from bridge.third_party import FULL, GRANT_TIERS, MATRIX_ONLY, local_servers_text
 
@@ -131,6 +132,7 @@ async def handle_allow(request: Request, *, sender: str, room_id: str, argument:
         what = f"Allowed {value} into this bridge's rooms.{_MATRIX_ONLY_NOTE}" if tier == MATRIX_ONLY else (
             f"Allowed {value} to use this bridge.")
         await notice(request, room_id, f"{what}{_domain_note(app, value, domain, tier)}{note}")
+        accept_pending_knocks_later(request, room_id, "Let in {n} knock(s) of theirs from before the grant.", mxid=value)
         return
     refusal = _local_homeserver_refusal(config, value)
     if refusal is not None:
@@ -192,9 +194,12 @@ async def execute_allow_homeserver(request: Request, *, sender: str, room_id: st
         await notice(
             request, room_id, f"Allowed every user on {homeserver} into this bridge's rooms.{_MATRIX_ONLY_NOTE}{where}"
         )
-        return
-    where = f" Their new identities get handles on {domain}." if domain is not None else ""
-    await notice(request, room_id, f"Allowed every user on {homeserver} to use this bridge.{where}")
+    else:
+        where = f" Their new identities get handles on {domain}." if domain is not None else ""
+        await notice(request, room_id, f"Allowed every user on {homeserver} to use this bridge.{where}")
+    accept_pending_knocks_later(
+        request, room_id, "Let in {n} knock(s) from that homeserver from before the grant.", homeserver=homeserver
+    )
 
 
 async def handle_disallow(request: Request, *, sender: str, room_id: str, argument: str) -> None:
