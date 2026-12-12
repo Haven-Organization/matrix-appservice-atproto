@@ -166,7 +166,7 @@ class SynapseClient:
         body = await self._request(
             "POST",
             "/_matrix/client/v3/register",
-            json_body={"type": "m.login.application_service", "username": localpart},
+            json_body={"type": "m.login.application_service", "username": localpart, "inhibit_login": True},
             token_of=f"@{localpart}:{server_name}" if server_name else None,
         )
         return body["user_id"]
