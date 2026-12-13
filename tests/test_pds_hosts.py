@@ -48,10 +48,26 @@ class FakeResponse:
 class FakeHttp:
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
+        self.gets: list[tuple[str, dict]] = []
+        # DIDs the relay answers RepoNotFound for.
+        self.unknown: set[str] = set()
 
     async def post(self, url, json=None):
         self.posts.append((url, json))
         return FakeResponse()
+
+    async def get(self, url, params=None):
+        self.gets.append((url, params))
+        return FakeRepoStatus((params or {}).get("did") in self.unknown)
+
+
+class FakeRepoStatus:
+    def __init__(self, unknown: bool) -> None:
+        self.status_code = 400 if unknown else 200
+        self._body = {"error": "RepoNotFound", "message": "account not found"} if unknown else {"active": True}
+
+    def json(self):
+        return self._body
 
 
 def make_pds(env, firehose: Firehose) -> Pds:
@@ -314,3 +330,70 @@ def test_without_additional_domains_nothing_changes(tmp_path):
     assert registered_endpoint(alice) == PRIMARY
     assert run(pds.accounts_on_other_endpoint()) == []
     assert set(run(pds.request_crawl())) == {RELAY}
+
+
+def _published(env, account):
+    """As if registered with the PLC directory, which the fixture skips."""
+    run(env.repository.mark_plc_registered(account.did))
+    return dataclasses.replace(account, plc_registered=True)
+
+
+def test_accounts_a_relay_never_heard_of_are_announced_again(env):
+    from bridge.pds import Write
+
+    _published(env, env.alice)
+    _published(env, env.carol)
+    profile = {"$type": "app.bsky.actor.profile", "displayName": "Carol"}
+    run(env.pds.apply_writes(env.carol.did, [Write("create", "app.bsky.actor.profile", "self", profile)]))
+    before = run(env.repository.get_record(env.carol.did, "app.bsky.actor.profile", "self"))
+    rev = run(env.repository.get_account(env.carol.did)).rev
+    env.http.unknown = {env.carol.did}
+
+    seq = run(env.repository.current_firehose_seq())
+    announced = run(env.pds.reannounce_unknown_accounts())
+    events = run(env.repository.firehose_events_between(seq, run(env.repository.current_firehose_seq())))
+    # The legacy account was never published: it isn't asked about.
+    assert announced == [env.carol.did]
+    assert [event.kind for event in events] == ["#identity", "#account", "#commit"]
+    assert {event.did for event in events} == {env.carol.did}
+    after = run(env.repository.get_record(env.carol.did, "app.bsky.actor.profile", "self"))
+    assert after.cid == before.cid
+    assert run(env.repository.get_account(env.carol.did)).rev != rev
+    assert {params["did"] for _url, params in env.http.gets} == {env.alice.did, env.carol.did}
+
+
+def test_a_relay_that_knows_every_account_changes_nothing(env):
+    _published(env, env.alice)
+    rev = run(env.repository.get_account(env.alice.did)).rev
+    assert run(env.pds.reannounce_unknown_accounts()) == []
+    assert run(env.repository.get_account(env.alice.did)).rev == rev
+
+
+def test_the_first_account_on_an_address_is_announced_once_relays_subscribe(tmp_path, monkeypatch):
+    import bridge.pds as pds_module
+    from tests.test_bridge_settings import make_config as plain_config
+
+    monkeypatch.setattr(pds_module, "RELAY_RECHECK_DELAY", 0)
+    config = plain_config(tmp_path)
+    repository = SqliteBridgeRepository(":memory:")
+    env = SimpleNamespace(repository=repository, policy=build_handle_domains(config), http=FakeHttp())
+    pds = make_pds(env, Firehose(repository))
+
+    async def scenario():
+        env.http.unknown = {"*"}
+        original = env.http.get
+
+        async def get(url, params=None):
+            env.http.unknown = {params["did"]}
+            return await original(url, params)
+
+        env.http.get = get
+        account = await pds.create_account(ALICE)
+        await asyncio.gather(*pds._background)
+        return account
+
+    account = run(scenario())
+    crawls = [body for url, body in env.http.posts if url.endswith("requestCrawl")]
+    assert crawls == [{"hostname": "pds.example.org"}]
+    assert [params["did"] for _url, params in env.http.gets] == [account.did]
+    assert run(repository.get_account(account.did)).rev != account.rev

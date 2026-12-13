@@ -40,7 +40,7 @@ from bridge.chat import chat_loop, ensure_all_declarations
 from bridge.jetstream import JetstreamFeed, catch_up_loop
 from bridge.matrix_records import register_matrix_sources
 from bridge.notification_poller import notification_loop
-from bridge.pds import Pds, PdsError
+from bridge.pds import RELAY_RECHECK_DELAY, Pds, PdsError
 from bridge.record_sources import RecordSources
 from bridge.follows import unfollow_departed
 from bridge.remote_accounts import apply_room_settings
@@ -179,10 +179,17 @@ def additional_domain_path(path: str) -> bool:
 async def _announce_to_relays(pds: Pds, repository: BridgeRepository) -> None:
     """Once the server is accepting connections, tell the relays this PDS
     is (back) up so they resubscribe -- pointless before any account exists.
-    Each address hosting accounts is announced (see ``Pds.request_crawl``)."""
+    Each address hosting accounts is announced (see ``Pds.request_crawl``).
+    Once they have had time to, announce again any account a relay has
+    never heard of (see ``Pds.reannounce_unknown_accounts``)."""
     await asyncio.sleep(_WILDCARD_SELF_CHECK_DELAY)
     if any(account.plc_registered for account in await repository.list_accounts()):
         pds.nudge_relays()
+        await asyncio.sleep(RELAY_RECHECK_DELAY)
+        try:
+            await pds.reannounce_unknown_accounts()
+        except Exception:
+            logger.exception("Checking which accounts the relays know failed")
 
 
 async def _startup_room_passes(app: FastAPI) -> None:

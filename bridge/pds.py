@@ -45,6 +45,12 @@ _PLC_ROTATION_KEY = "plc_rotation"
 # At most one unprompted crawl request per this many seconds.
 _CRAWL_REQUEST_INTERVAL = 1200.0  # as the reference PDS (20 minutes)
 
+# How long a relay gets to subscribe after a crawl request before it is
+# asked whether it knows a new address's accounts.
+RELAY_RECHECK_DELAY = 180.0
+
+_PROFILE_COLLECTION = "app.bsky.actor.profile"
+
 
 class PdsError(Exception):
     """A failure with an XRPC error name (``RepoNotFound``, ...), so the
@@ -106,6 +112,7 @@ class Pds:
         self._locks: dict[str, asyncio.Lock] = {}
         self._last_crawl_request = 0.0
         self._crawl_task: asyncio.Task | None = None
+        self._background: set[asyncio.Task] = set()
         firehose.set_host_resolver(self.hosting_base_url)
 
     def _lock_for(self, did: str) -> asyncio.Lock:
@@ -293,8 +300,105 @@ class Pds:
 
         claim = await self._repository.get_handle_claim(account.label)
         if claim is not None and claim.did is None and (account.plc_registered or not register):
+            host = self.hosting_base_url(account)
+            new_host = not any(
+                other.did != account.did and self.hosting_base_url(other) == host
+                for other in await self._repository.list_accounts()
+            )
             await self._announce(account)
+            if new_host and register and self._relays:
+                self._spawn(self._announce_new_host(account.did))
         return account
+
+    def _spawn(self, coroutine: Any) -> None:
+        task = asyncio.create_task(coroutine)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _announce_new_host(self, did: str) -> None:
+        """The first account on an address is announced before any relay
+        subscribes to it, and a relay subscribing for the first time starts
+        from "now", so it never sees that account. Ask the relays to
+        crawl the address straight away, then announce the account again
+        once they have had time to subscribe, if they still don't know it."""
+        try:
+            for relay, result in (await self.request_crawl()).items():
+                logger.info("Requested crawl from %s: %s", relay, result)
+            await asyncio.sleep(RELAY_RECHECK_DELAY)
+            await self.reannounce_unknown_accounts([did])
+        except Exception:
+            logger.exception("Announcing %s to the relays failed", did)
+
+    async def _relay_lacks(self, did: str) -> str | None:
+        """The first relay that answers it has never heard of ``did``. A
+        relay that can't be reached, or doesn't answer the question, counts
+        as knowing it."""
+        for relay in self._relays:
+            try:
+                response = await self._http_client.get(
+                    f"{relay}/xrpc/com.atproto.sync.getRepoStatus", params={"did": did}
+                )
+            except httpx.HTTPError:
+                continue
+            if response.status_code in (400, 404):
+                try:
+                    error = response.json().get("error")
+                except ValueError:
+                    error = None
+                if error == "RepoNotFound":
+                    return relay
+        return None
+
+    async def reannounce_unknown_accounts(self, dids: list[str] | None = None) -> list[str]:
+        """Announce again every active, published account (or just those
+        in ``dids``) a relay says it has never heard of: what a relay that
+        subscribed after an account's announcement needs before it passes
+        anything of that account on. Returns the DIDs announced again."""
+        announced = []
+        for account in await self._repository.list_accounts():
+            if dids is not None and account.did not in dids:
+                continue
+            if not account.active or not account.plc_registered:
+                continue
+            claim = await self._repository.get_handle_claim(account.label)
+            if claim is None or claim.did != account.did:
+                continue
+            relay = await self._relay_lacks(account.did)
+            if relay is None:
+                continue
+            logger.warning("%s doesn't know %s; announcing it again", relay, account.did)
+            await self._reannounce(account.did)
+            announced.append(account.did)
+        return announced
+
+    async def _reannounce(self, did: str) -> None:
+        """Identity and account events, then a fresh commit: what makes a
+        relay take the account on and an AppView index it. The commit
+        writes the profile record again unchanged when there is one (so
+        the profile is indexed), otherwise changes nothing."""
+        async with self._lock_for(did):
+            account = await self._repository.get_account(did)
+            if account is None:
+                return
+            await self._firehose.emit_identity(did, self.handle_of(account))
+            await self._firehose.emit_account(did, active=True)
+            writes = []
+            found = await self._get_record_locked(did, _PROFILE_COLLECTION, "self")
+            if found is not None:
+                row, block = found
+                writes.append(
+                    Write(
+                        "update",
+                        _PROFILE_COLLECTION,
+                        "self",
+                        cbor.decode(block),
+                        source=json.loads(row.source),
+                        matrix_event_id=row.matrix_event_id,
+                    )
+                )
+            account = await self._repository.get_account(did)
+            if account is not None:
+                await self._apply_locked(account, writes)
 
     async def _register_did(self, account: Account) -> None:
         try:

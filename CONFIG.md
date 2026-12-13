@@ -453,7 +453,7 @@ The did:plc directory new accounts are registered with. The real network uses ex
 
 **Default:** `["https://bsky.network"]`
 
-Relays asked to crawl this PDS. `bsky.network` is Bluesky's, which is what makes local accounts visible in the Bluesky app. An empty list means posts never leave this server.
+Relays asked to crawl this PDS. `bsky.network` is Bluesky's, which is what makes local accounts visible in the Bluesky app. An empty list means posts never leave this server. A few minutes after startup, and after the first account on a new address, the bridge asks each relay whether it knows every account; any it has never heard of (an account announced before the relay subscribed) is announced again, with its profile record rewritten unchanged so the Bluesky app shows its name and avatar.
 
 #### `atproto.jetstream_urls`
 
