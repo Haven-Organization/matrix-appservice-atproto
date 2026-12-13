@@ -55,6 +55,7 @@ from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.msc4501_records import REPLY, classify
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import PostRef, find_linked_post, locate_post_by_event
+from bridge.post_counts import refresh_counts
 from bridge.posted_elsewhere import posted_elsewhere_by
 from bridge.posters import is_poster, poster_may_change
 from bridge.profile_sync import PINNED_EVENTS_STATE_TYPE, sync_profile_record
@@ -359,6 +360,10 @@ async def publish_event_as_posts(
         return None
     logger.info("Published %s as %d post(s) for %s", event_id, len(writes), account.did)
     await converted_video.after_publish(request.app, room_id, event_id)
+    # A reply to or quote of a mirrored post changes its counts.
+    quoted = quote.get("uri") if isinstance(quote, dict) else getattr(quote, "uri", None)
+    for subject in (reply_to.uri if reply_to else None, quoted):
+        refresh_counts(request.app, subject)
     return refs
 
 
@@ -491,6 +496,20 @@ async def original_link(request: Request, relation: dict[str, Any]) -> str | Non
     return external_url(original) if original else None
 
 
+
+_LIKE_COLLECTION = "app.bsky.feed.like"
+_REPOST_COLLECTION = "app.bsky.feed.repost"
+
+
+def _subject_uri(row) -> str | None:
+    """The post a like or repost record is about, from its stored copy."""
+    try:
+        subject = (json.loads(row.source).get("record") or {}).get("subject") or {}
+    except (ValueError, AttributeError):
+        return None
+    uri = subject.get("uri") if isinstance(subject, dict) else None
+    return uri if isinstance(uri, str) else None
+
 async def maybe_handle_redaction(request: Request, event: dict) -> bool:
     """Returns True if this redacted an event records were made from (and
     they, and any media published for them, are gone)."""
@@ -526,6 +545,9 @@ async def maybe_handle_redaction(request: Request, event: dict) -> bool:
     if not rows:
         return False
     did = rows[0].did
+    for row in rows:
+        if row.collection in (_LIKE_COLLECTION, _REPOST_COLLECTION):
+            refresh_counts(request.app, _subject_uri(row))
     try:
         await request.app.state.pds.apply_writes(did, [Write("delete", row.collection, row.rkey) for row in rows])
     except PdsError as exc:

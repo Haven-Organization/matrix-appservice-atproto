@@ -72,6 +72,13 @@ bridge:
   # software.haven.posted_elsewhere marker, here too, as if posted from Matrix.
   # posts_from_other_apps: true
 
+  # Keep the like, repost, reply and quote counts mirrored posts have on
+  # Bluesky, fetched on import and when someone here interacts with the post.
+  # false: nothing is fetched or stored.
+  # post_counts: true
+  # The least time (seconds) between two refreshes of one post's counts.
+  # post_counts_refresh_seconds: 300
+
   # How long a 🔁 reaction waits before reposting (0 to 10 seconds), so the
   # repost or quote record an MSC4501 client posts with it goes out alone.
   # repost_reaction_grace_seconds: 3

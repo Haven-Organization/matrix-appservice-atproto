@@ -120,7 +120,8 @@ async def handle_event(app: FastAPI, event: dict[str, Any], accounts: dict[str, 
         done = in_flight.setdefault(uri, asyncio.Event())
         try:
             await mirror_post(
-                app, remote, rkey, commit["record"], cid=str(commit.get("cid", "")), import_conversation=True
+                app, remote, rkey, commit["record"], cid=str(commit.get("cid", "")), import_conversation=True,
+                fetch_counts=False,
             )
         finally:
             done.set()

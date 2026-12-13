@@ -47,6 +47,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.atproto.identity import _PUBLIC_APPVIEW, fetch_public, get_blob, get_record, post_url, resolve_did
+from bridge.post_counts import refresh_counts
 from bridge.backstage_space import ensure_ghost_access
 from bridge.ghost_ids import ghost_user_id
 from bridge.matrix_records import POST_COLLECTION
@@ -443,6 +444,7 @@ async def mirror_post(
     cid: str = "",
     thread_root: str | None = None,
     import_conversation: bool = False,
+    fetch_counts: bool = True,
 ) -> bool:
     """Mirror one post by ``remote`` (``record`` in its JSON form), as
     ``remote``'s ghost. Returns False if it was already mirrored or there
@@ -455,6 +457,8 @@ async def mirror_post(
     out which conversation it is fetching. ``import_conversation`` says
     this is a new post as it happens: a reply by a followed account to
     something not in Matrix then brings that conversation in first.
+    ``fetch_counts`` False skips asking Bluesky for its like, repost and
+    reply counts (``bridge.post_counts``): a post arriving live has none yet.
     """
     repository = app.state.repository
     uri = f"at://{remote.did}/{POST_COLLECTION}/{rkey}"
@@ -522,6 +526,8 @@ async def mirror_post(
     if not event_ids:
         return False
     await repository.add_mirrored_post(MirroredPost(uri, room_id, event_ids, cid, root_uri, root_cid))
+    if fetch_counts:
+        refresh_counts(app, uri, interaction=False)
 
     if echo_into is not None and parent is not None:
         # Cross-post into the replier's own room, pointing at the thread.

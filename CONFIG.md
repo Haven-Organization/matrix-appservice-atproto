@@ -22,6 +22,7 @@ Bridge admins can also change most settings without a restart from the room widg
   - [Room access](#room-access)
   - [Publishing videos](#publishing-videos)
   - [Posts from other apps](#posts-from-other-apps)
+  - [External post counts](#external-post-counts)
   - [Chat rooms](#chat-rooms)
   - [MSC4501 and related proposals](#msc4501-and-related-proposals)
   - [Bot encryption](#bot-encryption)
@@ -231,6 +232,20 @@ The bridges listed in [`encrypted_media.bridges`](#encrypted_mediabridges) share
 **Default:** `true`
 
 Publish a post its owner made in another network's app, shown in their Profile Room by another bridge's bot with the `software.haven.posted_elsewhere` marker, here too, as if posted from Matrix. Only a bot listed by exact MXID in [`appservice.other_bot_users`](#in-the-sample-config) is trusted with the marker, and only in the owner's own Profile Room; see [FEATURES.md](FEATURES.md#sharing-a-profile-room-with-other-bridges).
+
+### External post counts
+
+#### `bridge.post_counts`
+
+**Default:** `true`
+
+A mirrored post's Matrix reactions only show what Matrix users did. With this on, the bridge also keeps the like, repost, reply and quote counts Bluesky reports for it (`app.bsky.feed.getPosts` on the public AppView), in a hidden `software.haven.post_counts` event the bot sends with an `m.reference` relation to the mirrored post; the newest one is current. They're fetched when a post is imported (by `import`, a backfill, or as the conversation, quoted post or reposted post another one needs, but not when a new post arrives live, which has nothing to count yet) and again when someone here likes, reposts, quotes or replies to it, or takes a like or repost back. Nothing is stored while a post has no counts, or when they haven't changed. Turn it off to fetch and store nothing.
+
+#### `bridge.post_counts_refresh_seconds`
+
+**Default:** `300`
+
+The least time between two refreshes of one post's counts. An interaction inside it is picked up by one refresh once it has passed.
 
 ### Chat rooms
 

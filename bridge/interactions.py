@@ -57,6 +57,7 @@ from bridge.msc4501 import (
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import PostRef, locate_post_by_event
 from bridge.post_mirroring import REPOST_COLLECTION, at_uri_to_url, matrix_event_link
+from bridge.post_counts import refresh_counts
 from bridge.posted_elsewhere import posted_elsewhere_owner
 from bridge.posters import posting_account
 from bridge.previews import build_preview_media_content, fetch_post_preview, quote_block, user_display
@@ -225,6 +226,7 @@ async def send_repost(request: Request, account: Account, target: PostRef, *, so
     )
     await _post_card(request, account, target, source_event_id=source_event_id, caption=None)
     logger.info("%s reposted %s", account.did, target.uri)
+    refresh_counts(request.app, target.uri)
     return True
 
 
@@ -288,6 +290,7 @@ async def maybe_handle_reaction(request: Request, event: dict) -> bool:
                 [Write("create", LIKE_COLLECTION, pds.next_record_key(), record, matrix_event_id=event_id)],
             )
             logger.info("%s liked %s", account.did, target.uri)
+            refresh_counts(app, target.uri)
     except PdsError as exc:
         logger.warning("Reaction %s by %s failed: %s", event_id, account.did, exc.message)
     return True

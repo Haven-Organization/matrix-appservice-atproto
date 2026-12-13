@@ -55,6 +55,7 @@ from bridge.msc4501 import PER_MESSAGE_PROFILE_FIELD
 from bridge.msc4501_records import QUOTE, classify
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import find_linked_post, locate_post_by_event
+from bridge.post_counts import refresh_counts
 from bridge.post_mirroring import REPOST_COLLECTION
 from bridge.posters import is_poster
 from bridge.profile_posts import _build_embed, original_link, publish_event_as_posts
@@ -105,6 +106,7 @@ async def _repost(request: Request, account: Account, subject: dict[str, str], e
         account.did, [Write("create", REPOST_COLLECTION, pds.next_record_key(), record, matrix_event_id=event_id)]
     )
     logger.info("%s reposted %s (card %s)", account.did, subject["uri"], event_id)
+    refresh_counts(request.app, subject["uri"])
 
 
 async def maybe_publish_repost_card(request: Request, event: dict) -> bool:

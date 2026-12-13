@@ -468,6 +468,21 @@ class SynapseClient:
         chunk = (result or {}).get("chunk")
         return chunk if isinstance(chunk, list) else []
 
+    async def latest_relation(
+        self, room_id: str, event_id: str, rel_type: str, event_type: str, *, as_user_id: str
+    ) -> dict[str, Any] | None:
+        """The newest event of ``event_type`` relating to ``event_id`` with
+        ``rel_type``, or ``None``: one event, newest first."""
+        result = await self._request(
+            "GET",
+            f"/_matrix/client/v1/rooms/{room_id}/relations/{quote(event_id, safe='')}"
+            f"/{quote(rel_type, safe='')}/{quote(event_type, safe='')}",
+            params={"limit": "1", "dir": "b"},
+            as_user_id=as_user_id, room_id=room_id,
+        )
+        chunk = (result or {}).get("chunk")
+        return chunk[0] if isinstance(chunk, list) and chunk and isinstance(chunk[0], dict) else None
+
     async def upload_media(self, data: bytes, content_type: str, filename: str, *, as_user_id: str) -> str:
         """Upload to the homeserver's media repository. Returns the ``mxc://`` URI."""
         response = await self._client.post(

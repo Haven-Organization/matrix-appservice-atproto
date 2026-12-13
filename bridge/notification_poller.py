@@ -246,7 +246,7 @@ async def _mirror_reply(app: FastAPI, notification: dict[str, Any]) -> None:
         ghost, *_ = await ensure_ghost(app, identity)
         # Not followed here, so no room of their own: only the thread.
         remote = RemoteAccount(did, identity.handle, identity.pds, ghost, parent.room_id)
-    await mirror_post(app, remote, parts[2], record, cid=str(notification.get("cid", "")))
+    await mirror_post(app, remote, parts[2], record, cid=str(notification.get("cid", "")), fetch_counts=False)
 
 
 async def _mirror_quote(app: FastAPI, notification: dict[str, Any]) -> None:
@@ -279,7 +279,7 @@ async def _mirror_quote(app: FastAPI, notification: dict[str, Any]) -> None:
         ghost, *_ = await ensure_ghost(app, identity)
         # Not followed here, so no room of their own: only the quoted post's.
         remote = RemoteAccount(did, identity.handle, identity.pds, ghost, quoted.room_id)
-    await mirror_post(app, remote, parts[2], record, cid=str(notification.get("cid", "")))
+    await mirror_post(app, remote, parts[2], record, cid=str(notification.get("cid", "")), fetch_counts=False)
 
 
 # How long a notification waits for the live feed to finish mirroring the

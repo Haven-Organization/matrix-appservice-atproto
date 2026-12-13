@@ -178,6 +178,11 @@ class BridgeSection:
     # Profile Room by another bridge's bot with the
     # software.haven.posted_elsewhere marker, here too, as if posted from Matrix.
     posts_from_other_apps: bool = True
+    # Keep the like, repost, reply and quote counts mirrored posts have on
+    # Bluesky, in a hidden event on each (see bridge.post_counts).
+    post_counts: bool = True
+    # The least time (seconds) between two refreshes of one post's counts.
+    post_counts_refresh_seconds: int = 300
     # How many Bluesky identities one Matrix user may have (]create profile
     # <id>). Bridge admins are never held to it.
     max_identities_per_user: int = 5
@@ -576,6 +581,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
         third_party_access=bool(bridge_raw.get("third_party_access", True)),
         posts_from_other_apps=bool(bridge_raw.get("posts_from_other_apps", True)),
+        post_counts=bool(bridge_raw.get("post_counts", True)),
+        post_counts_refresh_seconds=max(0, int(bridge_raw.get("post_counts_refresh_seconds", 300))),
         max_identities_per_user=int(bridge_raw.get("max_identities_per_user", 5)),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         additional_domains=_additional_domains(bridge_raw, bridge_raw.get("domain") or "", _require(bridge_raw, "public_base_url", "bridge")),
