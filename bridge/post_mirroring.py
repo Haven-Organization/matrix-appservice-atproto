@@ -396,10 +396,16 @@ async def _send_post(
             # A quote-post or a cross-posted reply: an MSC4501 client draws
             # the related post itself, so it gets the author's own words
             # alone, without the "reposted X's post" or "Reply to" line.
-            # Left out when there are no words of their own to give.
+            # Left out when there are no words of their own to give, except
+            # with media of their own: then it's empty, saying there's no
+            # caption, so the "reposted" or "Reply to" line in body isn't
+            # shown as one. No social.formatted_body: both empty reads as a
+            # plain repost.
             if own_plain and "formatted_body" in content:
                 content[SOCIAL_BODY_FIELD] = own_plain
                 content[SOCIAL_FORMATTED_BODY_FIELD] = own_html
+            elif not own_plain and embedded:
+                content[SOCIAL_BODY_FIELD] = ""
         mentioned = await mentioned_local_users(app, record.get("facets"))
         if mentioned:
             content["m.mentions"] = {"user_ids": mentioned}

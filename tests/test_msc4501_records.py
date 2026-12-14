@@ -194,6 +194,10 @@ def test_classify_shapes():
     assert (quote.kind, quote.text, quote.html, quote.own_media) == ("quote", "my take", "<b>my take</b>", False)
     media_only = classify({"msgtype": "m.image", "body": "pic.png", "url": "mxc://example.org/p", REL: rel})
     assert (media_only.kind, media_only.text, media_only.own_media) == ("quote", "", True)
+    # What the bridges send for one now: the fallback header in body, and an
+    # empty social.body saying there's no caption.
+    wordless = classify({"msgtype": "m.image", "body": "🔁 reposted X's post:", "url": "mxc://example.org/p", SB: "", REL: rel})
+    assert (wordless.kind, wordless.text, wordless.own_media) == ("quote", "", True)
     old = classify({"msgtype": "m.text", "body": "old take\n\nhttps://matrix.to/#/!r:example.org/$post", REL: rel})
     assert (old.kind, old.text) == ("quote", "old take")
     reply = classify(reply_content("!r:example.org", "$post", "hi there"))
