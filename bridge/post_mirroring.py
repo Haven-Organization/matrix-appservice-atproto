@@ -532,7 +532,13 @@ async def mirror_post(
     if echo_into is not None and parent is not None:
         # Cross-post into the replier's own room, pointing at the thread.
         link = matrix_event_link(app, room_id, relates_to["event_id"] if relates_to else parent.event_id)
-        parent_name, parent_html = await user_display(app, parent.sender)
+        try:
+            parent_event = await app.state.synapse.get_event(parent.room_id, parent.event_id, as_user_id=_bot(app))
+        except SynapseError:
+            parent_event = None
+        parent_name, parent_html = await user_display(
+            app, parent.sender, room_id=parent.room_id, content=(parent_event or {}).get("content")
+        )
         echo_header = (
             f"⤵️ Reply to {parent_name}'s post:",
             f'<p>⤵️ Reply to {parent_html}\'s <a href="{html.escape(link, quote=True)}">post</a>:</p>',
@@ -706,7 +712,7 @@ async def _quoted_post_render(
         preview_text, full_content, image, video = await fetch_post_preview(app, quoted.room_id, quoted.event_id)
         media = {**video, "video": True} if video is not None else image
         link = matrix_event_link(app, quoted.room_id, quoted.event_id)
-        author_name, author_html = await user_display(app, quoted.sender)
+        author_name, author_html = await user_display(app, quoted.sender, room_id=quoted.room_id, content=full_content)
         if config.bridge.set_msc4501_relates_to and full_content:
             relation = social_relates_to(
                 SOCIAL_REL_TYPE_REPOST,
@@ -783,7 +789,7 @@ async def mirror_repost(app: FastAPI, remote: RemoteAccount, rkey: str, record: 
         return False
 
     link = matrix_event_link(app, target.room_id, target.event_id)
-    author_name, author_html = await user_display(app, target.sender)
+    author_name, author_html = await user_display(app, target.sender, room_id=target.room_id, content=original_content)
     text = post_text_of(original_content)
     quoted_plain, _ = quote_block(text)
     # The original's own rich text if it has any (links stay links).

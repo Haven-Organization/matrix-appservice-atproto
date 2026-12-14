@@ -155,7 +155,7 @@ async def _post_card(
     bot = bot_mxid(config)
     preview_text, full_content, preview_image, preview_video = await fetch_post_preview(app, target.room_id, target.event_id)
     link = matrix_event_link(app, target.room_id, target.event_id)
-    author_name, author_html = await user_display(app, target.sender)
+    author_name, author_html = await user_display(app, target.sender, room_id=target.room_id, content=full_content)
     _, reposter_html = await user_display(app, account.matrix_user_id)
     quoted_plain, quoted_html = quote_block(preview_text)
     post_html = f'<a href="{html.escape(link, quote=True)}">post</a>'

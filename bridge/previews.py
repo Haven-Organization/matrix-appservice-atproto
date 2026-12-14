@@ -24,6 +24,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge.formatted_names import formatted_name_message_html, per_message_profile, raw_formatted_name
 from bridge.msc4501 import SOCIAL_BODY_FIELD
 from bridge.synapse_client import SynapseError
 from bridge.video_thumbnails import VIDEO_INFO_FIELDS
@@ -129,15 +130,35 @@ def build_preview_media_content(
     }
 
 
-async def user_display(app: FastAPI, user_id: str) -> tuple[str, str]:
+async def user_display(
+    app: FastAPI, user_id: str, *, room_id: str | None = None, content: dict[str, Any] | None = None
+) -> tuple[str, str]:
     """A Matrix user's name, and a user pill for them carrying that name
-    (an empty pill anchor would vanish from notification text)."""
-    try:
-        profile = await app.state.synapse.get_profile(user_id)
-    except SynapseError:
-        profile = {}
-    name = str(profile.get("displayname") or user_id)
-    return name, f'<a href="https://matrix.to/#/{html.escape(user_id, quote=True)}">{html.escape(name)}</a>'
+    (an empty pill anchor would vanish from notification text). For the
+    author of a post (its ``content``, in ``room_id``): the name its
+    per-message profile gives, else their name in that room, else their
+    global one. The pill shows their formatted name (draft MSC4589) when
+    it reads as that name; see ``bridge.formatted_names``."""
+    name = raw = None
+    profile = per_message_profile(content)
+    if profile is not None:
+        name, raw = profile["displayname"], raw_formatted_name(profile)
+    elif room_id is not None:
+        try:
+            member = await app.state.synapse.get_room_state(room_id, "m.room.member", user_id, as_user_id=_bot(app))
+        except SynapseError:
+            member = None
+        if member and isinstance(member.get("displayname"), str) and member["displayname"].strip():
+            name, raw = member["displayname"], raw_formatted_name(member)
+    if name is None:
+        try:
+            global_profile = await app.state.synapse.get_profile(user_id)
+        except SynapseError:
+            global_profile = {}
+        name = str(global_profile.get("displayname") or user_id)
+        raw = raw_formatted_name(global_profile)
+    inner = formatted_name_message_html(raw, name) or html.escape(name)
+    return name, f'<a href="https://matrix.to/#/{html.escape(user_id, quote=True)}">{inner}</a>'
 
 
 def quote_block(text: str) -> tuple[str, str]:
