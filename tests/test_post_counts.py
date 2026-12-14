@@ -8,6 +8,7 @@ Run with: python -m pytest tests
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -28,6 +29,11 @@ def run(coroutine):
 class FakeSynapse:
     def __init__(self) -> None:
         self.sent: list[dict] = []
+        self.reactions: list[dict] = []
+
+    async def get_relations(self, room_id, event_id, rel_type, *, as_user_id, limit=100):
+        assert rel_type == "m.annotation"
+        return [r for r in self.reactions if r["content"]["m.relates_to"]["event_id"] == event_id]
 
     async def latest_relation(self, room_id, event_id, rel_type, event_type, *, as_user_id):
         mine = [e for e in self.sent if e["content"]["m.relates_to"]["event_id"] == event_id]
@@ -40,13 +46,41 @@ class FakeSynapse:
 
 
 class FakeRepository:
+    def __init__(self) -> None:
+        # Matrix user -> [(collection, subject uri)] of their account's
+        # like and repost records.
+        self.records: dict[str, list[tuple[str, str]]] = {}
+        # Local accounts: DID -> Matrix user.
+        self.accounts: dict[str, str] = {}
+        # (did, subject uri) of repost records made from a Matrix event.
+        self.matrix_reposts: list[tuple[str, str]] = []
+        # at:// URIs of mirrored repost cards, by the CID of what they show.
+        self.cards: dict[str, list[str]] = {}
+
+    async def list_accounts_for_user(self, matrix_user_id):
+        return [SimpleNamespace(did=matrix_user_id)] if matrix_user_id in self.records else []
+
+    async def list_records(self, did):
+        return [
+            SimpleNamespace(collection=c, source=json.dumps({"record": {"subject": {"uri": u}}}))
+            for c, u in self.records.get(did, [])
+        ]
+
     async def get_account(self, did):
+        if did in self.accounts:
+            return SimpleNamespace(matrix_user_id=self.accounts[did])
         return object() if did == "did:plc:local" else None
 
     async def get_mirrored_post(self, uri):
         if uri in (URI, LOCAL_URI):
-            return SimpleNamespace(room_id="!room:example.org", event_ids=["$post", "$part2"])
+            return SimpleNamespace(room_id="!room:example.org", event_ids=["$post", "$part2"], cid="bafypost")
         return None
+
+    async def list_mirrored_repost_uris(self, cid):
+        return list(self.cards.get(cid, []))
+
+    async def list_matrix_made_repost_sources(self):
+        return [(did, json.dumps({"record": {"subject": {"uri": u}}})) for did, u in self.matrix_reposts]
 
 
 @pytest.fixture
@@ -54,8 +88,8 @@ def app(monkeypatch):
     post_counts._last_refresh.clear()
     post_counts._waiting.clear()
     config = SimpleNamespace(
-        bridge=SimpleNamespace(post_counts=True, post_counts_refresh_seconds=300),
-        appservice=SimpleNamespace(bot_localpart="bluesky"),
+        bridge=SimpleNamespace(post_counts=True, post_counts_refresh_seconds=300, set_msc4501_relates_to=True),
+        appservice=SimpleNamespace(bot_localpart="bluesky", user_prefix="bsky_"),
         synapse=SimpleNamespace(server_name="example.org"),
     )
     app = SimpleNamespace(state=SimpleNamespace(config=config, synapse=FakeSynapse(), repository=FakeRepository()))
@@ -182,3 +216,93 @@ def test_turned_off_nothing_is_fetched(app, monkeypatch):
 
     run(scenario())
     assert runs == []
+
+
+def _reaction(event_id, sender, key, target="$post"):
+    return {
+        "event_id": event_id, "type": "m.reaction", "sender": sender,
+        "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": target, "key": key}},
+    }
+
+
+def test_counts_are_net_of_what_matrix_already_shows(app):
+    synapse, repository = app.state.synapse, app.state.repository
+    synapse.reactions = [
+        _reaction("$ghost", "@bsky_did:example.org", "👍"),  # mirrored from Bluesky
+        _reaction("$mine", "@q:example.org", "👍🏽\ufe0f"),  # a local like the bridge sent out
+        _reaction("$mine2", "@q:example.org", "👍"),  # the same person again: counted once
+        _reaction("$app", "@r:example.org", "👍"),  # liked from a Bluesky app before reacting
+        _reaction("$unsent", "@other:example.org", "👍"),  # never reached Bluesky
+        _reaction("$repost", "@q:example.org", "🔁"),
+        _reaction("$fire", "@bsky_did:example.org", "🔥"),  # Bluesky has no emoji reactions
+        _reaction("$elsewhere", "@bsky_did:example.org", "👍", target="$other"),
+    ]
+    repository.records = {
+        "@q:example.org": [("app.bsky.feed.like", URI), ("app.bsky.feed.repost", URI)],
+        "@r:example.org": [("app.bsky.feed.like", URI)],
+        "@other:example.org": [("app.bsky.feed.like", "at://did:plc:x/app.bsky.feed.post/elsewhere")],
+    }
+    app.answers = [{"likes": 6, "reposts": 1, "replies": 2, "quotes": 0}]
+    run(post_counts._refresh(app, URI, interaction=True))
+    content = synapse.sent[-1]["content"]
+    assert (content["likes"], content["reposts"], content["replies"]) == (3, 0, 2)
+    assert content["matrix_excluded"] == ["likes", "reposts"]
+
+
+def test_netting_floors_at_zero_and_all_zero_is_not_stored(app):
+    synapse = app.state.synapse
+    synapse.reactions = [_reaction("$g1", "@bsky_a:example.org", "👍"), _reaction("$g2", "@bsky_b:example.org", "👍")]
+    app.answers = [{"likes": 1, "reposts": 0}]
+    run(post_counts._refresh(app, URI, interaction=True))
+    assert synapse.sent == []
+    app.answers = [{"likes": 1, "reposts": 0, "replies": 1}]
+    run(post_counts._refresh(app, URI, interaction=True))
+    assert synapse.sent[-1]["content"]["likes"] == 0
+
+
+def test_an_event_from_before_netting_is_rewritten_once(app):
+    synapse = app.state.synapse
+    synapse.sent.append({
+        "type": COUNTS_EVENT_TYPE, "sender": BOT, "room_id": "!room:example.org",
+        "content": {"likes": 3, "m.relates_to": {"rel_type": "m.reference", "event_id": "$post"}},
+    })
+    app.answers = [{"likes": 3}, {"likes": 3}]
+    run(post_counts._refresh(app, URI, interaction=True))
+    assert len(synapse.sent) == 2 and synapse.sent[-1]["content"]["matrix_excluded"] == ["likes", "reposts"]
+    run(post_counts._refresh(app, URI, interaction=True))
+    assert len(synapse.sent) == 2
+
+
+def test_reposts_shown_as_repost_records_are_netted_once_per_person(app):
+    synapse, repository = app.state.synapse, app.state.repository
+    # q reposted from Matrix (a card in their Profile Room, no 🔁 on the post).
+    repository.accounts = {"did:plc:q": "@q:example.org", "did:plc:other": "@other:example.org"}
+    repository.matrix_reposts = [
+        ("did:plc:q", URI),
+        ("did:plc:other", "at://did:plc:x/app.bsky.feed.post/elsewhere"),  # another post
+    ]
+    # Two followed accounts' reposts mirrored as cards; one also left a 🔁.
+    repository.cards = {"bafypost": [
+        "at://did:plc:card1/app.bsky.feed.repost/1",
+        "at://did:plc:card2/app.bsky.feed.repost/2",
+    ]}
+    synapse.reactions = [
+        _reaction("$g", "@bsky_card2:example.org", "🔁"),  # the same person as their card
+        _reaction("$m", "@matrixonly:example.org", "🔁"),  # never reached Bluesky
+    ]
+    app.answers = [{"likes": 0, "reposts": 5}]
+    run(post_counts._refresh(app, URI, interaction=True))
+    # q, card1 and card2 (once, though card and 🔁) come off; the
+    # Matrix-only 🔁 and the other post's repost don't.
+    assert synapse.sent[-1]["content"]["reposts"] == 2
+
+
+def test_repost_records_arent_netted_when_cards_carry_no_relation(app):
+    synapse, repository = app.state.synapse, app.state.repository
+    app.state.config.bridge.set_msc4501_relates_to = False
+    repository.accounts = {"did:plc:q": "@q:example.org"}
+    repository.matrix_reposts = [("did:plc:q", URI)]
+    repository.cards = {"bafypost": ["at://did:plc:card1/app.bsky.feed.repost/1"]}
+    app.answers = [{"reposts": 3}]
+    run(post_counts._refresh(app, URI, interaction=True))
+    assert synapse.sent[-1]["content"]["reposts"] == 3

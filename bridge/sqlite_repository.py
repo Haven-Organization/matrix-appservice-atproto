@@ -755,6 +755,24 @@ class SqliteBridgeRepository:
         shown = await self.get_shown_post_for_event(event_id)
         return await self.get_mirrored_post(shown[0]) if shown else None
 
+    async def list_mirrored_repost_uris(self, cid: str) -> list[str]:
+        # A repost card's row keeps the CID of the post it shows.
+        def query(conn: sqlite3.Connection) -> list[str]:
+            rows = conn.execute("SELECT uri FROM mirrored_posts WHERE cid = ?", (cid,)).fetchall()
+            return [row[0] for row in rows if "/app.bsky.feed.repost/" in row[0]]
+
+        return await self._run(query) if cid else []
+
+    async def list_matrix_made_repost_sources(self) -> list[tuple[str, str]]:
+        def query(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+            rows = conn.execute(
+                "SELECT did, source FROM records WHERE collection = ? AND matrix_event_id IS NOT NULL",
+                ("app.bsky.feed.repost",),
+            ).fetchall()
+            return [(row[0], row[1]) for row in rows]
+
+        return await self._run(query)
+
     async def delete_mirrored_post(self, uri: str) -> None:
         def delete(conn: sqlite3.Connection) -> None:
             row = conn.execute("SELECT event_ids FROM mirrored_posts WHERE uri = ?", (uri,)).fetchone()

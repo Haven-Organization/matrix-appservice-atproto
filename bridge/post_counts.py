@@ -21,6 +21,17 @@ ms). Bluesky has no emoji reactions, so there is no ``reactions`` here.
   that wait is picked up by one refresh at its end. An interaction's
   refresh waits ``SETTLE_SECONDS`` first, for the count to include it. A brand new post
   arriving live isn't asked about: it has nothing to count yet.
+- **Net of what Matrix shows.** The post's own Matrix reactions already
+  show some of the same people: a local user's 👍 or 🔁 the bridge turned
+  into a like or repost, and anything a ghost mirrored in. Each of those is
+  taken off the matching number (👍 in any skin tone from ``likes``, 🔁
+  from ``reposts``), floored at 0, and ``matrix_excluded`` lists the
+  numbers this applies to, so a client shows Matrix's count plus this one.
+  A Matrix reaction the bridge never sent isn't in Bluesky's count, so it
+  isn't taken off. Reposts Matrix shows as MSC4501 repost records (a
+  followed account's mirrored repost card, a local user's card for a
+  repost made from Matrix) come off ``reposts`` too, each person once
+  however many ways Matrix shows them. Replies aren't netted yet.
 - **Only what's worth storing.** Nothing is sent while a post has no
   counts at all, nor when they haven't changed since the last event.
 - **Where from.** ``app.bsky.feed.getPosts`` on the public AppView.
@@ -33,6 +44,7 @@ event's ``fetched_at``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -40,6 +52,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.atproto.identity import _PUBLIC_APPVIEW, fetch_public
+from bridge.ghost_ids import ghost_user_id
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -105,7 +118,113 @@ async def fetch_counts(app: FastAPI, uri: str) -> dict[str, Any] | None:
 
 def _comparable(content: dict | None) -> dict[str, Any]:
     content = content or {}
-    return {k: content[k] for k in _NUMBER_FIELDS if k in content}
+    return {k: content[k] for k in (*_NUMBER_FIELDS, "matrix_excluded") if k in content}
+
+
+# The numbers netted against the post's Matrix reactions.
+MATRIX_EXCLUDED = ["likes", "reposts"]
+_LIKE_COLLECTION = "app.bsky.feed.like"
+_REPOST_COLLECTION = "app.bsky.feed.repost"
+_VARIATION_SELECTOR_16 = "\ufe0f"
+_SKIN_TONES = "\U0001F3FB\U0001F3FC\U0001F3FD\U0001F3FE\U0001F3FF"
+
+
+def _bare_emoji(key: str) -> str:
+    key = key.replace(_VARIATION_SELECTOR_16, "")
+    for tone in _SKIN_TONES:
+        key = key.replace(tone, "")
+    return key
+
+
+async def _has_record(app: FastAPI, matrix_user_id: str, collection: str, uri: str) -> bool:
+    """Whether any of the user's accounts has a like/repost (``collection``)
+    of ``uri``, however it was made: from this reaction, or earlier from
+    a Bluesky app."""
+    for account in await app.state.repository.list_accounts_for_user(matrix_user_id):
+        for row in await app.state.repository.list_records(account.did):
+            if row.collection == collection:
+                try:
+                    subject = (json.loads(row.source).get("record") or {}).get("subject") or {}
+                except (ValueError, AttributeError):
+                    continue
+                if subject.get("uri") == uri:
+                    return True
+    return False
+
+
+async def _record_reposters(app: FastAPI, uri: str, cid: str) -> set[str]:
+    """Who Matrix shows reposting ``uri`` with an MSC4501 repost record
+    (a repost card) rather than, or as well as, a 🔁: a followed account
+    whose repost was mirrored (its ghost), and a local user whose repost
+    was made from Matrix (the bridge leaves a card in their Profile Room).
+    A local user's repost made in a Bluesky app has no card. Quotes are
+    posts, not repost records, so none are here."""
+    if not app.state.config.bridge.set_msc4501_relates_to:
+        return set()  # the cards carry no relation: not repost records
+    repository = app.state.repository
+    people: set[str] = set()
+    for card_uri in await repository.list_mirrored_repost_uris(cid):
+        people.add(ghost_user_id(app, card_uri.removeprefix("at://").partition("/")[0]))
+    for did, source in await repository.list_matrix_made_repost_sources():
+        try:
+            subject = (json.loads(source).get("record") or {}).get("subject") or {}
+        except (ValueError, AttributeError):
+            continue
+        if subject.get("uri") == uri:
+            account = await repository.get_account(did)
+            if account is not None:
+                people.add(account.matrix_user_id)
+    return people
+
+
+async def _already_counted(app: FastAPI, uri: str, room_id: str, event_id: str, bot: str, cid: str = "") -> list[str]:
+    """The keys of the post's Matrix reactions Bluesky's counts already
+    include: the ghosts' (mirrored from Bluesky), and a local user's whose
+    account has a like (for 👍) or repost (for 🔁) of the post; plus a 🔁
+    for each person Matrix shows reposting it with a repost record
+    (``_record_reposters``). Each person once per kind, as Bluesky counts
+    them."""
+    config = app.state.config
+    ghost_prefix = f"@{config.appservice.user_prefix}"
+    try:
+        events = await app.state.synapse.get_relations(room_id, event_id, "m.annotation", as_user_id=bot, limit=500)
+    except SynapseError:
+        events = []
+    found = []
+    seen: set[tuple[str, str]] = set()
+    for event in events:
+        if event.get("type") != "m.reaction":
+            continue
+        key = ((event.get("content") or {}).get("m.relates_to") or {}).get("key")
+        bare = _bare_emoji(key) if isinstance(key, str) else ""
+        if bare not in ("👍", "🔁"):
+            continue
+        sender = event.get("sender") or ""
+        if (sender, bare) in seen:
+            continue
+        if not sender.startswith(ghost_prefix):
+            collection = _LIKE_COLLECTION if bare == "👍" else _REPOST_COLLECTION
+            if not await _has_record(app, sender, collection, uri):
+                continue
+        seen.add((sender, bare))
+        found.append(key)
+    # Reposts shown as repost records, once per person: someone with a 🔁
+    # too is already counted.
+    for person in await _record_reposters(app, uri, cid):
+        if (person, "🔁") not in seen:
+            seen.add((person, "🔁"))
+            found.append("🔁")
+    return found
+
+
+def _net(counts: dict[str, Any], seen: list[str]) -> dict[str, Any]:
+    """``counts`` less the reactions ``seen`` on the Matrix side."""
+    counts = dict(counts)
+    for key in seen:
+        name = "likes" if _bare_emoji(key) == "👍" else "reposts"
+        if name in counts:
+            counts[name] = max(0, counts[name] - 1)
+    return counts
 
 
 def _worth_storing(counts: dict[str, Any]) -> bool:
@@ -137,7 +256,10 @@ async def _refresh(app: FastAPI, uri: str, *, interaction: bool) -> None:
         return  # refreshed recently, before a restart
     async with _FETCHING:
         counts = await fetch_counts(app, uri)
-    if counts is None or _comparable(counts) == _comparable(previous):
+    if counts is None:
+        return
+    counts = {**_net(counts, await _already_counted(app, uri, room_id, event_id, bot, mirrored.cid)), "matrix_excluded": MATRIX_EXCLUDED}
+    if _comparable(counts) == _comparable(previous):
         return
     if previous is None and not _worth_storing(counts):
         return

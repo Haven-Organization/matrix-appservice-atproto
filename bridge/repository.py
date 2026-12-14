@@ -338,6 +338,16 @@ class BridgeRepository(Protocol):
         """The mirrored post a Matrix event is part of."""
         ...
 
+    async def list_mirrored_repost_uris(self, cid: str) -> list[str]:
+        """The ``at://`` URIs of the mirrored reposts (repost cards) of the
+        post whose CID is ``cid``."""
+        ...
+
+    async def list_matrix_made_repost_sources(self) -> list[tuple[str, str]]:
+        """``(did, source)`` of every repost record made from a Matrix
+        event."""
+        ...
+
     async def delete_mirrored_post(self, uri: str) -> None: ...
 
     async def get_value(self, key: str) -> str | None:
