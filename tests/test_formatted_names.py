@@ -70,8 +70,11 @@ class FakeSynapse:
         return self.profiles[user_id]
 
 
-def _app(synapse):
-    config = SimpleNamespace(appservice=SimpleNamespace(bot_localpart="bluesky"), synapse=SimpleNamespace(server_name="example.org"))
+def _app(synapse, formatted=True):
+    config = SimpleNamespace(
+        appservice=SimpleNamespace(bot_localpart="bluesky"), synapse=SimpleNamespace(server_name="example.org"),
+        bridge=SimpleNamespace(use_msc4589_formatted_displayname=formatted),
+    )
     return SimpleNamespace(state=SimpleNamespace(config=config, synapse=synapse))
 
 
@@ -107,3 +110,12 @@ def test_header_pill_falls_back_to_the_escaped_plain_name():
     }})
     name, pill = asyncio.run(user_display(_app(synapse), user, room_id="!room:example.org"))
     assert (name, pill) == ("Q <3", '<a href="https://matrix.to/#/@q:example.org">Q &lt;3</a>')
+
+
+def test_header_pill_keeps_the_plain_name_with_the_setting_off():
+    user = "@q:example.org"
+    synapse = FakeSynapse(members={("!room:example.org", user): {
+        "displayname": "Q :blobcat:", "org.matrix.msc4589.formatted_displayname": html(f"Q {EMOJI}"),
+    }})
+    name, pill = asyncio.run(user_display(_app(synapse, formatted=False), user, room_id="!room:example.org"))
+    assert (name, pill) == ("Q :blobcat:", '<a href="https://matrix.to/#/@q:example.org">Q :blobcat:</a>')

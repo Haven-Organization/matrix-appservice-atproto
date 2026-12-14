@@ -138,7 +138,8 @@ async def user_display(
     author of a post (its ``content``, in ``room_id``): the name its
     per-message profile gives, else their name in that room, else their
     global one. The pill shows their formatted name (draft MSC4589) when
-    it reads as that name; see ``bridge.formatted_names``."""
+    it reads as that name and ``bridge.use_msc4589_formatted_displayname``
+    is on; see ``bridge.formatted_names``."""
     name = raw = None
     profile = per_message_profile(content)
     if profile is not None:
@@ -157,7 +158,8 @@ async def user_display(
             global_profile = {}
         name = str(global_profile.get("displayname") or user_id)
         raw = raw_formatted_name(global_profile)
-    inner = formatted_name_message_html(raw, name) or html.escape(name)
+    formatted = formatted_name_message_html(raw, name) if app.state.config.bridge.use_msc4589_formatted_displayname else None
+    inner = formatted or html.escape(name)
     return name, f'<a href="https://matrix.to/#/{html.escape(user_id, quote=True)}">{inner}</a>'
 
 

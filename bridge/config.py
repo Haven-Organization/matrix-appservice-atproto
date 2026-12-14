@@ -141,6 +141,7 @@ class BridgeSection:
     # room (MSC4069). Needs the homeserver's support: in Synapse,
     # experimental_features.msc4069_profile_inhibit_propagation.
     use_msc4069_inhibit_propagation: bool = False
+    use_msc4589_formatted_displayname: bool = False
     # Join rule of a Remote User Room: "knock" (default) lets anyone ask to
     # be let in, and the bridge lets them in (see
     # bridge.membership.maybe_handle_knock); "invite" or "public" otherwise.
@@ -570,6 +571,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4503_external_handle=msc4503_external_handle,
         use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),
+        use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),
         ghost_room_join_rule=ghost_room_join_rule,
         local_profile_room_join_rule=local_profile_room_join_rule,
         profile_room_invite_level=_invite_level(bridge_raw, "profile_room_invite_level"),

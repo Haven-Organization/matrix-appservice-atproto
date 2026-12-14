@@ -325,6 +325,12 @@ Where each ghost's real Bluesky handle is recorded (MSC4503): as a field on its 
 
 When a ghost's name and avatar change together, ask the homeserver to copy them into its rooms once (draft MSC4069). Without it, a room can get two member events, one for the name and one for the avatar. Needs `experimental_features.msc4069_profile_inhibit_propagation: true` in Synapse's `homeserver.yaml`; a homeserver without it ignores the request, and nothing changes.
 
+#### `bridge.use_msc4589_formatted_displayname`
+
+**Default:** `false`
+
+Show an author's formatted display name (draft MSC4589), custom emoji as images, in the header line of the bridge's reposts, quotes and replies, when the author is a Matrix user whose name has one and it reads as their plain name. Clients that drop inline images from messages, such as Element X, then show the name without its emoji, so it's off by default; the plain text always keeps the plain name.
+
 ### Bot encryption
 
 #### `bridge.encryption`
