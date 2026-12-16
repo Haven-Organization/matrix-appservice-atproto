@@ -160,7 +160,8 @@ def test_outsiders_get_nothing_else(env, monkeypatch):
     assert len(found) > 30
     allowed = {path for (_, path), status in found.items() if status not in (403, 404, 405)}
     anyone = {path for (_, path), status in sweep(env.client, "nothing", app, ("/widget/api/",)).items() if status != 401}
-    assert allowed - anyone == {"/widget/api/context", "/widget/api/prefs"}, sorted(allowed - anyone)
+    # Signing in to their own Bluesky account (the page's OAuth) too.
+    assert allowed - anyone == {"/widget/api/context", "/widget/api/prefs", "/widget/api/direct_login/start"}, sorted(allowed - anyone)
     context = env.client.get("/widget/api/context", params={"room_id": ""}, headers={"Authorization": f"Bearer {session}"}).json()
     assert context["profile"]["access"] == "none" and context["is_admin"] is False
 

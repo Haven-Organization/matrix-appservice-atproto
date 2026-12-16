@@ -88,8 +88,9 @@ from bridge.widget_ui import API_MIN, API_VERSION, add_bundle_routes, font_respo
 
 logger = logging.getLogger(__name__)
 
-# Reading, and keeping the browse list, are for anyone who may open the widget.
-_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/", "/widget/api/prefs")
+# Reading, signing in to one's own Bluesky account and keeping the browse
+# list are for anyone who may open the widget.
+_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/", "/widget/api/direct_login/", "/widget/api/prefs")
 
 
 def _bearer(request: Request) -> str:

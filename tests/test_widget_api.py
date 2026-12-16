@@ -743,3 +743,54 @@ def test_a_grant_makes_a_user_of_another_homeserver_a_user(env, monkeypatch):
     # Taken away: their actions are refused at once.
     _run(env, env.repository.set_third_party_ban("@u:them.example", granted_by=ADMIN, now="t"))
     assert follow().status_code == 403
+
+
+# Signing in to one's own Bluesky account from the page.
+
+
+def test_client_metadata_names_the_address_it_is_served_at(env):
+    answer = env.client.get("/widget/api/direct_login/client_metadata.json", headers={"Host": "pds.example.org"})
+    assert answer.status_code == 200
+    data = answer.json()
+    assert data["client_id"] == "https://pds.example.org/widget/api/direct_login/client_metadata.json"
+    assert data["redirect_uris"] == ["https://pds.example.org/widget/api/direct_login/callback"]
+    assert data["scope"] == "atproto transition:generic" and data["dpop_bound_access_tokens"] is True
+    assert data["token_endpoint_auth_method"] == "none" and data["application_type"] == "web"
+    # Another address isn't made up from the Host header: the primary's is named.
+    other = env.client.get("/widget/api/direct_login/client_metadata.json", headers={"Host": "evil.example.net"}).json()
+    assert other["client_id"] == data["client_id"]
+
+
+def test_client_metadata_on_an_additional_domain(env):
+    env.app.state.handle_policy = SimpleNamespace(additional_base_urls=["https://pds.example.com"])
+    data = env.client.get("/widget/api/direct_login/client_metadata.json", headers={"Host": "pds.example.com"}).json()
+    assert data["client_id"] == "https://pds.example.com/widget/api/direct_login/client_metadata.json"
+    assert data["redirect_uris"] == ["https://pds.example.com/widget/api/direct_login/callback"]
+
+
+def test_the_sign_in_code_goes_once_to_who_asked(env):
+    state = env.client.post("/widget/api/direct_login/start", headers=auth()).json()["state"]
+    code = lambda user=USER: env.client.get("/widget/api/direct_login/code", params={"state": state}, headers=auth(user))
+    assert code().json() == {"code": None, "iss": None, "error": False}
+    assert code(STRANGER).status_code == 404
+    page = env.client.get("/widget/api/direct_login/callback", params={"code": "C<script>", "state": state, "iss": "https://auth.example.org"})
+    assert page.status_code == 200 and "Signed in" in page.text and "<script>" not in page.text
+    env.client.get("/widget/api/direct_login/callback", params={"code": "SECOND", "state": state})
+    assert code().json() == {"code": "C<script>", "iss": "https://auth.example.org", "error": False}
+    assert code().status_code == 404
+
+
+def test_a_refused_sign_in_says_so(env):
+    state = env.client.post("/widget/api/direct_login/start", headers=auth()).json()["state"]
+    page = env.client.get("/widget/api/direct_login/callback", params={"error": "access_denied", "state": state})
+    assert "cancelled" in page.text
+    assert env.client.get("/widget/api/direct_login/code", params={"state": state}, headers=auth()).json()["error"] is True
+    assert "cancelled" in env.client.get("/widget/api/direct_login/callback", params={"code": "x", "state": "nope"}).text
+
+
+def test_a_sign_in_expires(env):
+    state = env.client.post("/widget/api/direct_login/start", headers=auth()).json()["state"]
+    browse._DIRECT_LOGINS[state]["expires"] = 0
+    assert env.client.get("/widget/api/direct_login/code", params={"state": state}, headers=auth()).status_code == 404
+    assert state not in browse._DIRECT_LOGINS
+    assert env.client.post("/widget/api/direct_login/start").status_code == 401

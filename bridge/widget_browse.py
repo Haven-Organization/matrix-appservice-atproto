@@ -20,11 +20,13 @@ from __future__ import annotations
 import html
 import logging
 import re
+import secrets
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from bridge.atproto.identity import fetch_public, parse_account_reference, post_url, resolve_handle
 from bridge.atproto.keys import SigningKey
@@ -603,3 +605,98 @@ async def own_profile(request: Request) -> JSONResponse:
         room_name=name, room_topic=topic,
     )
     return JSONResponse(view, headers=_NO_STORE)
+
+
+# Signing in to the user's own Bluesky account from the page.
+
+
+# Signing in from the page itself (atproto OAuth): the user's server sends
+# their browser back here with a code, which only the page that asked can
+# exchange for tokens (it holds the PKCE verifier and the DPoP key, which
+# never leave that browser). All the bridge does is pass the code on, and
+# say who the page is (client_metadata).
+_DIRECT_LOGINS: dict[str, dict[str, Any]] = {}
+_DIRECT_LOGIN_SECONDS = 600.0
+CLIENT_METADATA_PATH = "/widget/api/direct_login/client_metadata.json"
+CALLBACK_PATH = "/widget/api/direct_login/callback"
+OAUTH_SCOPE = "atproto transition:generic"
+
+
+def _prune_direct_logins() -> None:
+    now = time.monotonic()
+    for state in [s for s, login in _DIRECT_LOGINS.items() if login["expires"] < now]:
+        del _DIRECT_LOGINS[state]
+
+
+@router.post("/widget/api/direct_login/start")
+async def direct_login_start(request: Request) -> JSONResponse:
+    matrix_user_id = _session_user(request)
+    _prune_direct_logins()
+    state = secrets.token_urlsafe(32)
+    _DIRECT_LOGINS[state] = {
+        "user": matrix_user_id, "expires": time.monotonic() + _DIRECT_LOGIN_SECONDS, "code": None, "iss": None, "error": False,
+    }
+    return JSONResponse({"state": state}, headers=_NO_STORE)
+
+
+@router.get("/widget/api/direct_login/code")
+async def direct_login_code(request: Request, state: str) -> JSONResponse:
+    """The code the user's server sent, once it has: handed over once, to
+    the user who asked, with the server that says it sent it (``iss``),
+    which the page checks."""
+    matrix_user_id = _session_user(request)
+    _prune_direct_logins()
+    login = _DIRECT_LOGINS.get(state)
+    if login is None or login["user"] != matrix_user_id:
+        raise HTTPException(404, "This sign-in has expired. Please try again.")
+    if login["code"] or login["error"]:
+        del _DIRECT_LOGINS[state]
+    return JSONResponse({"code": login["code"], "iss": login["iss"], "error": login["error"]}, headers=_NO_STORE)
+
+
+@router.api_route(CALLBACK_PATH, methods=["GET", "HEAD"])
+async def direct_login_callback(code: str = "", state: str = "", iss: str = "") -> HTMLResponse:
+    _prune_direct_logins()
+    login = _DIRECT_LOGINS.get(state)
+    if login is not None and not login["code"] and not login["error"]:
+        login.update(code=code[:2000] or None, iss=iss[:500] or None, error=not code)
+    done = login is not None and bool(code)
+    message = "Signed in. You can close this window." if done else "Sign-in was cancelled, or took too long. You can close this window."
+    return HTMLResponse(
+        f"<!doctype html><html><body style='font-family:sans-serif;padding:2em'><p>{message}</p></body></html>",
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+def _own_base_url(request: Request) -> str:
+    """The bridge's address the request came to, if it is one of its own
+    (the primary's or an additional domain's), else the primary's."""
+    config = request.app.state.config
+    policy = getattr(request.app.state, "handle_policy", None)
+    bases = [config.bridge.public_base_url, *(policy.additional_base_urls if policy is not None else [])]
+    host = request.headers.get("host", "").lower()
+    return next((base for base in bases if urlsplit(base).netloc.lower() == host), config.bridge.public_base_url)
+
+
+@router.api_route(CLIENT_METADATA_PATH, methods=["GET", "HEAD"])
+async def direct_login_client_metadata(request: Request) -> JSONResponse:
+    """Who the page is to the user's Bluesky server when it signs them in
+    (atproto OAuth's client metadata, whose own address is its client_id):
+    a public browser client, with no secret, whose tokens are DPoP-bound
+    and come back to the bridge's callback."""
+    base = _own_base_url(request).rstrip("/")
+    return JSONResponse(
+        {
+            "client_id": base + CLIENT_METADATA_PATH,
+            "client_name": "Bluesky Bridge Widget",
+            "client_uri": base,
+            "redirect_uris": [base + CALLBACK_PATH],
+            "scope": OAUTH_SCOPE,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "application_type": "web",
+            "dpop_bound_access_tokens": True,
+        },
+        headers={"Cache-Control": "public, max-age=600"},
+    )

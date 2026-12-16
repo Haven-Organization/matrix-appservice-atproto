@@ -276,7 +276,12 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
   function loadTimeline(feed, cursor) {
     const viaBridge = () => api("/widget/api/browse/timeline?feed=" + encodeURIComponent(feed) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
-    if (feed === "following") return viaBridge(); // asked as the user
+    if (feed === "following") {
+      // Whom the account the buttons act as follows: asked of its PDS.
+      const login = actingRemote();
+      if (!login) return viaBridge(); // asked as the user
+      return onPds.timeline(login, cursor).then((data) => { lookUpInMatrix(data.posts); return data; });
+    }
     return fromBluesky(async () => {
       const data = await direct.timeline(feed, cursor);
       lookUpInMatrix(data.posts);
@@ -600,8 +605,33 @@ PAGE = Page(build_page(r"""<!doctype html>
       }).catch(() => part.forEach((uri) => (batch.get(uri) || []).forEach((w) => { w.post.mine = undefined; })));
     }
   }
-  // Acting through the bridge, as one of the user's Bluesky identities.
-  function actingViaBridge() { return !!(ctx && sessionId && !outsider && !bridge.absent); }
+  // Acting through the bridge, as one of the user's Bluesky identities,
+  // unless the user picked their own Bluesky account to act as
+  // (actingRemote).
+  function bridgeUsable() { return !!(ctx && sessionId && !outsider && !bridge.absent); }
+  function actingViaBridge() { return bridgeUsable() && !actingRemote(); }
+  // Who the post buttons act as, kept in this browser by Matrix user
+  // (separate from the bridge's own active identity): "bridge", or the DID
+  // of an account signed in here. Unset: the bridge where it can, else the
+  // first such account.
+  const ACTING_KEY = "bluesky-bridge-acting-as";
+  function actingChoice() { return recall(ACTING_KEY)[(ctx && ctx.matrix_user_id) || ""] || ""; }
+  function setActing(choice) {
+    const all = recall(ACTING_KEY);
+    all[(ctx && ctx.matrix_user_id) || ""] = choice;
+    remember(ACTING_KEY, all);
+    // Following is whom the acting account follows.
+    if (homeState && homeState.feed === "following") homeState = null;
+  }
+  // {did, handle, pds}: the user's own account, acting through its PDS;
+  // null for the bridge (or nobody).
+  function actingRemote() {
+    const accounts = blueskyLogins.posting();
+    if (!accounts.length) return null;
+    const choice = actingChoice();
+    if (choice === "bridge" && bridgeUsable()) return null;
+    return accounts.find((a) => a.did === choice) || (bridgeUsable() ? null : accounts[0]);
+  }
   let postCapsAsked = null;
   function askPostCaps() {
     if (!postCapsAsked) postCapsAsked = widgetHost.request(postCapabilities(ctx.matrix_user_id)).catch(() => widgetHost.approved);
@@ -613,9 +643,74 @@ PAGE = Page(build_page(r"""<!doctype html>
     return packsLoaded;
   }
   function needSignIn(what) {
-    const choices = [{ label: "OK", primary: !bridge.offer }];
-    if (bridge.offer) choices.unshift({ label: "Sign In", primary: true, run: () => signInToBridge("Bluesky") });
-    choiceModal("Sign in to " + what, "To " + what + ", sign in to a Bluesky bridge with a Bluesky identity.", choices);
+    const choices = [{ label: "Cancel" }, { label: "Use my Bluesky account", primary: !bridge.offer, run: () => signInToPost() }];
+    if (bridge.offer) choices.push({ label: "Sign In to the Bridge", primary: true, run: () => signInToBridge("Bluesky") });
+    choiceModal("Sign in to " + what, "To " + what + ", sign in to a Bluesky bridge with a Bluesky identity, or with your own Bluesky account, which then acts for you from this browser.", choices);
+  }
+  // A sign-in to the user's own Bluesky account, made the account the
+  // buttons act as. Its tokens stay in this browser. OAuth needs the
+  // bridge, which takes the code the account's server sends back; an app
+  // password needs nothing else.
+  function signInToPost(then) {
+    const oauth = !!sessionId && !bridge.absent;
+    const body = modalBody("Your Bluesky account");
+    const handle = el("input", { type: "text", placeholder: "alice.bsky.social", autocomplete: "username", "aria-label": "Handle" });
+    const password = el("input", { type: "password", placeholder: oauth ? "Optional" : "xxxx-xxxx-xxxx-xxxx", autocomplete: "current-password", "aria-label": "App password" });
+    const error = errorBox();
+    body.appendChild(el("div", { class: "sub", text: "Reply, Repost, Quote and Like then act as that account, from this browser: its sign-in stays here, and the bridge never sees it." }));
+    body.appendChild(field("Handle", handle));
+    body.appendChild(field("App password", password));
+    body.appendChild(el("div", { class: "sub small", text: (oauth ? "Leave it empty to sign in on your Bluesky server's own page instead. " : "")
+      + "Bluesky makes app passwords in Settings, Privacy and security, App passwords." }));
+    body.appendChild(error);
+    let busy = false;
+    async function go(e) {
+      const btn = e.currentTarget;
+      if (busy) return;
+      const who = handle.value.trim(), secret = password.value.trim();
+      if (!who) { error.show("Enter your handle."); return; }
+      if (!secret && !oauth) { error.show("Enter an app password."); return; }
+      busy = true;
+      btn.disabled = true;
+      error.hide();
+      // Opened now, while the click still allows it, and sent to the sign-in
+      // page once there is one.
+      const popup = secret ? null : window.open("", "bluesky-bridge-login", "width=500,height=700");
+      try {
+        const login = secret ? await blueskyLogins.withPassword(who, secret) : await signInWithOAuth(who, popup);
+        setActing(login.did);
+        remoteFound.clear();
+        closeModal();
+        toast("Signed in. The buttons now act as @" + login.handle + ".", true);
+        if (then) then(); else render();
+      } catch (err) {
+        if (popup && !popup.closed) popup.close();
+        error.show((err.message || String(err)) + (secret ? "" : " You can use an app password instead."));
+      } finally {
+        busy = false;
+        btn.disabled = false;
+      }
+    }
+    password.addEventListener("keydown", (e) => { if (e.key === "Enter") go({ currentTarget: signInBtn }); });
+    const signInBtn = primaryButton("Sign In", go);
+    body.appendChild(modalActions([plainButton("Cancel", closeModal), signInBtn]));
+    openModal(body);
+    setTimeout(() => handle.focus(), 0);
+  }
+  async function signInWithOAuth(handle, popup) {
+    // The page is known by the bridge's client metadata, whose own address
+    // has to be the one it names.
+    const clientId = new URL(bridge.url("/widget/api/direct_login/client_metadata.json"), location.href).href;
+    let meta = {};
+    try { meta = await (await fetch(clientId, { credentials: "omit" })).json(); } catch (e) {}
+    if (!meta || meta.client_id !== clientId || !Array.isArray(meta.redirect_uris)) throw new Error("Signing in on your server's page isn't set up for this address.");
+    return blueskyLogins.withOAuth(handle, clientId, meta.redirect_uris[0],
+      () => api("/widget/api/direct_login/start", { method: "POST" }).then((d) => d.state),
+      (state) => api("/widget/api/direct_login/code?state=" + encodeURIComponent(state)),
+      (url) => {
+        if (popup && !popup.closed) popup.location.href = url;
+        else window.open(url, "bluesky-bridge-login", "width=500,height=700");
+      });
   }
   // Without the bridge (signed out, or a user it doesn't serve), what can
   // still be done is in Matrix, through the client: reposts and quotes as
@@ -691,6 +786,116 @@ PAGE = Page(build_page(r"""<!doctype html>
     return ownProfileFound;
   }
 
+  // Acting as the user's own Bluesky account (actingRemote).
+
+  // The post as the account sees it (its ref, its thread's root, and the
+  // account's like and repost of it), by post uri.
+  const remoteFound = new Map();
+  function keepFound(login, found) {
+    remoteFound.set(login.did + " " + found.ref.uri, found);
+    if (remoteFound.size > 500) remoteFound.delete(remoteFound.keys().next().value);
+  }
+  async function remotePost(login, post) {
+    const key = login.did + " " + post.uri;
+    if (remoteFound.has(key)) return remoteFound.get(key);
+    // A post the server won't look up (400) is one it can't reach; an
+    // ended sign-in or an unreachable server says so itself.
+    const view = (await onPds.posts(login, [post.uri]).catch((e) => { if (e instanceof AccountRefused && e.status === 400) return []; throw e; }))[0];
+    if (!view) throw new Error("Can't reach this post from @" + login.handle + ".");
+    const found = foundOf(view, login.did);
+    keepFound(login, found);
+    return found;
+  }
+  // What the account did to a post, as far as the page knows: a copy
+  // loaded as the account says, and so does one looked up since.
+  function remoteMine(post, login) {
+    const v = post.viewer && post.viewer.did === login.did ? post.viewer : remoteFound.get(login.did + " " + post.uri);
+    const local = matrixRepostOf(post.uri);
+    const repost = v && v.repost ? { network: true } : null;
+    return {
+      like: v && v.like ? { network: true } : null,
+      repost: repost || local ? Object.assign({}, repost, local) : null,
+      reactions: [],
+    };
+  }
+  // Asked of the account's PDS in batches as cards are drawn; each card is
+  // drawn again once it knows.
+  const remoteWaiting = new Map();
+  let remoteTimer = null;
+  function wantRemoteMine(login, post, onChange) {
+    if ((post.viewer && post.viewer.did === login.did) || remoteFound.has(login.did + " " + post.uri)) return;
+    if (!remoteWaiting.has(post.uri)) remoteWaiting.set(post.uri, []);
+    remoteWaiting.get(post.uri).push({ post: post, onChange: onChange });
+    clearTimeout(remoteTimer);
+    remoteTimer = setTimeout(() => askRemoteMine(login), 60);
+  }
+  function askRemoteMine(login) {
+    const batch = new Map(remoteWaiting);
+    remoteWaiting.clear();
+    const uris = [...batch.keys()];
+    for (let i = 0; i < uris.length; i += 25) {
+      const part = uris.slice(i, i + 25);
+      onPds.posts(login, part).then((views) => {
+        views.forEach((view) => keepFound(login, foundOf(view, login.did)));
+        part.forEach((uri) => (batch.get(uri) || []).forEach((w) => {
+          // Not when it was acted on meanwhile, or another account acts now.
+          const act = myActs.get(uri);
+          const current = actingRemote();
+          if ((act && performance.now() - act.at < 120000) || !current || current.did !== login.did) return;
+          w.post.mine = remoteMine(w.post, login);
+          w.onChange();
+        }));
+      }).catch(() => {});
+    }
+  }
+  // Where a repost or quote goes when acting as one's own account: Bluesky,
+  // Matrix (as a card, see linkCardContent) or both. Asked each time unless
+  // the user said not to (kept in this browser, changed in Settings). Only
+  // Bluesky outside a Matrix client.
+  const SHARE_TARGET_KEY = "bluesky-bridge-share-target";
+  function shareTarget() { return recall(SHARE_TARGET_KEY)[(ctx && ctx.matrix_user_id) || ""] || ""; }
+  function setShareTarget(value) {
+    const all = recall(SHARE_TARGET_KEY);
+    if (value) all[(ctx && ctx.matrix_user_id) || ""] = value; else delete all[(ctx && ctx.matrix_user_id) || ""];
+    remember(SHARE_TARGET_KEY, all);
+  }
+  const SHARE_TARGETS = { matrix: { matrix: true }, network: { network: true }, both: { matrix: true, network: true } };
+  function askShareTarget(verb, login) {
+    if (!inMatrixOnly()) return Promise.resolve(SHARE_TARGETS.network);
+    const kept = SHARE_TARGETS[shareTarget()];
+    if (kept) return Promise.resolve(kept);
+    return new Promise((resolve) => {
+      let remembered = false, answer = null;
+      const body = modalBody(verb + " where?");
+      body.appendChild(el("div", { class: "sub", text: "On Bluesky as @" + login.handle + ", in Matrix as a card in your rooms, or both." }));
+      body.appendChild(checkRow("Don't ask again (change it in Settings)", false, (on) => { remembered = on; }));
+      const pick = (value) => () => {
+        answer = value;
+        if (remembered) setShareTarget(value);
+        closeModal();
+      };
+      body.appendChild(modalActions([
+        plainButton("Matrix", pick("matrix")),
+        plainButton("Bluesky", pick("network")),
+        primaryButton("Both", pick("both")),
+      ]));
+      openModal(body, () => resolve(answer ? SHARE_TARGETS[answer] : null));
+    });
+  }
+  // The composer's file, put on the account's PDS: an images embed, or
+  // null without one. Checked before anything is posted.
+  function remoteFileFits(composed) {
+    if (composed.file && !/^image\//.test(composed.file.type || "")) throw new Error("Only pictures can go to Bluesky from here.");
+  }
+  async function remoteMedia(login, composed) {
+    return composed.file ? onPds.picture(login, composed.file) : null;
+  }
+  // A repost on Bluesky, unless the account made one already.
+  async function networkRepost(login, post) {
+    const found = await remotePost(login, post);
+    if (!found.repost) found.repost = await onPds.repost(login, found.ref);
+  }
+
   function sent(r) {
     const problem = widgetError(r);
     if (problem) throw new Error(problem);
@@ -726,6 +931,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   // user is in that room, otherwise a like straight on Bluesky (it has no
   // other reactions). Again: undone.
   async function react(post, btn, onChange, key, shortcode) {
+    const login = actingRemote();
+    if (login) { remoteLike(login, post, btn, onChange); return; }
     if (!actingViaBridge()) { needSignIn("like posts"); return; }
     const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
     const isLike = key === LIKE_KEY;
@@ -759,6 +966,32 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
 
+  // A like as the user's own account: a like record of theirs. Again: the
+  // record is deleted.
+  async function remoteLike(login, post, btn, onChange) {
+    const mine = post.mine || (post.mine = remoteMine(post, login));
+    postActionBusy(btn, true);
+    try {
+      const found = await remotePost(login, post);
+      const undo = !!mine.like;
+      // Already liked there (a copy from elsewhere didn't say): now shown.
+      if (!undo && found.like) mine.like = { network: true };
+      else {
+        if (undo && found.like) await onPds.remove(login, found.like);
+        else if (!undo) found.like = await onPds.like(login, found.ref);
+        if (undo) found.like = null;
+        mine.like = undo ? null : { network: true };
+        bump(post, "likes", undo ? -1 : 1);
+      }
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
   function needProfileToRepost(post, onChange) {
     const p = known().profile || {};
     const choices = [{ label: "Quote Post", run: () => openQuote(post, onChange) }];
@@ -777,6 +1010,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   // A repost: a record of the post in the user's Profile Room (and a 🔁 on
   // it where they can react), which the bridge sends out as a repost.
   async function repost(post, btn, onChange) {
+    const login = actingRemote();
+    if (login) { remoteRepost(login, post, btn, onChange); return; }
     if (inMatrixOnly()) { matrixRepost(post, btn, onChange); return; }
     if (!actingViaBridge()) { needSignIn("repost"); return; }
     const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
@@ -807,6 +1042,74 @@ PAGE = Page(build_page(r"""<!doctype html>
     } finally {
       postActionBusy(btn, false);
     }
+  }
+
+  // A repost as the user's own account: a repost record of theirs, a card
+  // in Matrix (see matrixRepost), or both, as askShareTarget says. Again:
+  // all of it is undone.
+  async function remoteRepost(login, post, btn, onChange) {
+    const mine = post.mine || (post.mine = remoteMine(post, login));
+    if (mine.repost) {
+      postActionBusy(btn, true);
+      try {
+        await askPostCaps();
+        if (mine.repost.network) {
+          const found = await remotePost(login, post);
+          if (found.repost) await onPds.remove(login, found.repost);
+          found.repost = null;
+        }
+        if (mine.repost.events) { await redactAll(mine.repost.events); keepMatrixRepost(post.uri, null); }
+        mine.repost = null;
+        bump(post, "reposts", -1);
+        acted(post);
+        onChange();
+      } catch (e) {
+        toast(e.message || String(e), false);
+      } finally {
+        postActionBusy(btn, false);
+      }
+      return;
+    }
+    const where = await askShareTarget("Repost", login);
+    if (!where) return;
+    postActionBusy(btn, true);
+    try {
+      let room = null;
+      if (where.matrix) {
+        room = await matrixRepostRoom();
+        if (!room) { needProfileToRepost(post, onChange); return; }
+        if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
+      }
+      const done = {};
+      if (where.network) {
+        await networkRepost(login, post);
+        done.network = true;
+      }
+      if (room) {
+        done.events = [{ room_id: room.room_id, event_id: sent(await widgetHost.sendEvent(room.room_id, "m.room.message", linkCardContent({ body: "" }, externalPost(post)))) }];
+        keepMatrixRepost(post.uri, done.events);
+      }
+      mine.repost = done;
+      bump(post, "reposts", 1);
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
+  // A quote as the user's own account: a post of theirs embedding this one
+  // (with the composer's picture, if any, beside it).
+  async function remoteQuote(login, post, composed) {
+    const found = await remotePost(login, post);
+    if (found.embeddingDisabled) throw new Error("Its author doesn't let it be quoted.");
+    const quoted = { $type: "app.bsky.embed.record", record: found.ref };
+    const media = await remoteMedia(login, composed);
+    return onPds.post(login, composed.body || "", {
+      embed: media ? { $type: "app.bsky.embed.recordWithMedia", record: quoted, media: media } : quoted,
+    });
   }
 
   // A repost without the bridge: a card in the user's profile room.
@@ -841,7 +1144,12 @@ PAGE = Page(build_page(r"""<!doctype html>
   // it's a plain repost there.
   async function openQuote(post, onChange, initial) {
     const viaBridge = actingViaBridge();
-    if (!viaBridge && !inMatrixOnly()) { needSignIn("quote posts"); return; }
+    const login = actingRemote();
+    if (!viaBridge && !login && !inMatrixOnly()) { needSignIn("quote posts"); return; }
+    // As the user's own account: on Bluesky, in Matrix, or both.
+    const where = login ? await askShareTarget("Quote", login) : { matrix: true };
+    if (!where) return;
+    if (!where.matrix) { openNetworkQuote(login, post, onChange, initial); return; }
     await askPostCaps();
     const me = ctx.matrix_user_id;
     const profileRoom = viaBridge ? ctx.profile_room : ((await myMatrixProfile()) || {}).room_id;
@@ -874,12 +1182,19 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (!target) throw new Error("Choose a room to post to.");
         if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
         const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+        // On Bluesky first: if that fails, nothing went to Matrix.
+        if (where.network) {
+          if (saysSomething(composed)) { remoteFileFits(composed); await remoteQuote(login, post, composed); }
+          else if (!(mine.repost && mine.repost.network)) await networkRepost(login, post);
+        }
         if (!viaBridge) {
           const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", linkCardContent(composed, externalPost(post))));
-          if (!saysSomething(composed) && !mine.repost) {
-            mine.repost = { events: [{ room_id: target.room_id, event_id: id }] };
+          if (!saysSomething(composed) && !(mine.repost && mine.repost.events)) {
+            const had = !!mine.repost;
+            mine.repost = Object.assign({}, mine.repost, { events: [{ room_id: target.room_id, event_id: id }] }, where.network ? { network: true } : {});
             keepMatrixRepost(post.uri, mine.repost.events);
-            bump(post, "reposts", 1);
+            if (!had) bump(post, "reposts", 1);
+            acted(post);
           }
           toast(saysSomething(composed) ? "Quoted." : "Reposted.", true);
           onChange();
@@ -901,12 +1216,57 @@ PAGE = Page(build_page(r"""<!doctype html>
     composer.open();
   }
 
+  // A quote on Bluesky only, as the user's own account: no room to pick.
+  function openNetworkQuote(login, post, onChange, initial) {
+    composerModal({
+      title: "Quote post", placeholder: "Add your comment\u2026", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
+      footer: el("span", { class: "muted small", text: "As @" + login.handle + " on Bluesky" }),
+      sendLabel: (text, hasFile) => text.trim() || hasFile ? "Quote Post" : "Repost", attach: () => null,
+      onSend: async (composed) => {
+        const mine = post.mine || (post.mine = remoteMine(post, login));
+        if (saysSomething(composed)) {
+          remoteFileFits(composed);
+          await remoteQuote(login, post, composed);
+          toast("Quoted.", true);
+        } else {
+          await networkRepost(login, post);
+          if (!mine.repost) bump(post, "reposts", 1);
+          mine.repost = Object.assign({}, mine.repost, { network: true });
+          acted(post);
+          toast("Reposted.", true);
+        }
+        onChange();
+      },
+    }).open();
+  }
+
+  // A reply as the user's own account, on Bluesky only.
+  function openNetworkReply(login, post, onChange) {
+    composerModal({
+      title: "Reply to " + (post.author.display_name || post.author.handle), placeholder: "Write a reply\u2026", rows: 4,
+      preview: previewOf(post), previewFirst: true,
+      footer: el("span", { class: "muted small", text: "As @" + login.handle + " on Bluesky" }),
+      sendLabel: () => "Reply", attach: () => null,
+      onSend: async (composed) => {
+        remoteFileFits(composed);
+        const found = await remotePost(login, post);
+        if (found.replyDisabled) throw new Error("Its author limits who can reply to it.");
+        await onPds.post(login, composed.body || "", { reply: { root: found.root, parent: found.ref }, embed: await remoteMedia(login, composed) });
+        bump(post, "replies", 1);
+        toast("Replied.", true);
+        onChange();
+      },
+    }).open();
+  }
+
   // A reply: sent by the user in the post's thread when they are in its
   // room, otherwise by the bridge for them (with their name and picture).
   // With a Profile Room, optionally also cross-posted there (Haven's
   // crossPostReplies), only once the reply itself has gone out.
   const CROSS_POST_KEY = "bluesky-bridge-cross-post-replies";
   function openReply(post, onChange) {
+    const login = actingRemote();
+    if (login) { openNetworkReply(login, post, onChange); return; }
     if (!actingViaBridge()) { needSignIn("reply"); return; }
     askPostCaps();
     let crossPost = !!recall(CROSS_POST_KEY).on;
@@ -939,6 +1299,12 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function buttonsFor(post, onChange) {
     wantMine(post, onChange);
+    const login = actingRemote();
+    if (post.mine === undefined && login) {
+      const act = myActs.get(post.uri);
+      post.mine = act && performance.now() - act.at < 120000 ? Object.assign({}, act.mine) : remoteMine(post, login);
+      wantRemoteMine(login, post, onChange);
+    }
     if (post.mine === undefined && inMatrixOnly()) post.mine = { like: null, repost: matrixRepostOf(post.uri), reactions: [] };
     const counts = post.counts || { replies: 0, reposts: 0, likes: 0 };
     const mine = post.mine || {};
@@ -1106,7 +1472,8 @@ PAGE = Page(build_page(r"""<!doctype html>
       { id: "discover", label: "Discover", available: true },
     ]).map((f) => {
       seen.add(f.id);
-      return { value: f.id, label: f.label, note: f.available ? "" : "needs a Bluesky identity" };
+      const available = f.available || (f.id === "following" && !!actingRemote());
+      return { value: f.id, label: f.label, note: available ? "" : "needs a Bluesky identity" };
     });
     const own = loadUserFeeds().filter((f) => !seen.has(f.uri)).map((f) => { seen.add(f.uri); return { value: f.uri, label: f.display_name || f.uri }; });
     const suggested = ((feedCatalog && feedCatalog.suggested) || []).filter((f) => !seen.has(f.uri)).map((f) => {
@@ -1268,7 +1635,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading && !sessionId && !bridge.absent && (state.feed === "following" || permission.choice(SOURCES) !== true)) nodes.push(connectingNode());
+      if (state.loading && !sessionId && !bridge.absent && ((state.feed === "following" && !actingRemote()) || permission.choice(SOURCES) !== true)) nodes.push(connectingNode());
       else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
@@ -1787,6 +2154,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { // only what's for anyone browsing
+      renderActingCard(app);
       if (inMatrixOnly()) renderRepostRoomCard(app);
       renderSourcesCard(app);
       return;
@@ -1797,6 +2165,46 @@ PAGE = Page(build_page(r"""<!doctype html>
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
+  }
+
+  // Settings: who the post buttons act as (actingRemote), the accounts
+  // signed in here, and where reposts and quotes go when that's the user's
+  // own account.
+  function renderActingCard(app) {
+    const accounts = blueskyLogins.posting();
+    const card = el("div", { class: "section" }, [
+      el("h2", { text: "Post as" }),
+      el("div", { class: "sub", text: "Who Reply, Repost, Quote and Like act as here. Your own Bluesky account acts from this browser: its sign-in stays here, and the bridge never sees it." }),
+    ]);
+    const current = actingRemote();
+    if (bridgeUsable() || accounts.length) {
+      const options = (bridgeUsable() ? [{ value: "bridge", label: "My bridge identity" }] : [])
+        .concat(accounts.map((a) => ({ value: a.did, label: "@" + a.handle })));
+      card.appendChild(el("div", { class: "row" }, [
+        dropdown(options, current ? current.did : "bridge", (v) => { setActing(v); render(); }, "Post as"),
+      ]));
+    }
+    accounts.forEach((a) => card.appendChild(el("div", { class: "list-item" }, [
+      el("div", { class: "meta" }, [
+        el("div", { class: "name", text: "@" + a.handle }),
+        el("div", { class: "handle", text: "Bluesky account, in this browser" }),
+      ]),
+      small(plainButton("Log out", (e) => {
+        e.currentTarget.disabled = true;
+        blueskyLogins.signOut(a.did).finally(() => { remoteFound.clear(); render(); });
+      })),
+    ])));
+    card.appendChild(el("div", { class: "row" }, [plainButton(accounts.length ? "Add another account" : "Use my Bluesky account", () => signInToPost())]));
+    if (current && inMatrixOnly()) {
+      card.appendChild(el("div", { class: "sub", text: "Reposts and quotes go to:" }));
+      card.appendChild(el("div", { class: "row" }, [dropdown([
+        { value: "", label: "Ask each time" },
+        { value: "network", label: "Bluesky only" },
+        { value: "matrix", label: "Matrix only" },
+        { value: "both", label: "Both" },
+      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]));
+    }
+    app.appendChild(card);
   }
 
   // Settings > Notifications: which of the bot's notifications you get,
@@ -1851,6 +2259,8 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderGeneralSettings(app) {
     renderSourcesCard(app);
+    renderActingCard(app);
+    if (actingRemote() && inMatrixOnly()) renderRepostRoomCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
     app.appendChild(el("div", { class: "section" }, [
