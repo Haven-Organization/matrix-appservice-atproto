@@ -413,41 +413,72 @@ PAGE = Page(build_page(r"""<!doctype html>
     return ctx.has_profile && (ctx.is_admin || identities().length < ctx.max_identities);
   }
 
+  // Who the post buttons act as: an identity of the bridge's, or the user's
+  // own account. Click for the others, and for adding one.
   function renderIdentityCard(bar) {
     if (!ctx) return;
+    const remote = actingRemote();
+    if (remote) {
+      const p = remoteProfile(remote);
+      bar.appendChild(identityCard(avatarEl(p.avatar, p.name), p.name, p.handle, openAccounts));
+      return;
+    }
     if (!ctx.has_profile) {
-      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", openProfileTab));
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "Sign in", "", openAccounts));
       return;
     }
     const p = identityState.profile || {};
     const name = p.display_name || p.handle || ctx.own_handle || "";
-    const others = identities().filter((i) => !i.active);
-    // Nothing to choose with one identity and no room for another.
-    const hasDropdownContent = others.length > 0 || canCreateMore();
-    bar.appendChild(identityCard(avatarEl(p.avatar_url, name), name || "…", "@" + (p.handle || ctx.own_handle || ""),
-      hasDropdownContent ? () => openIdentitySwitchModal(others) : null));
+    bar.appendChild(identityCard(avatarEl(p.avatar_url, name), name || "\u2026", "@" + (p.handle || ctx.own_handle || ""), openAccounts));
   }
 
   function switchIdentity(i, btn) {
     if (btn) btn.disabled = true;
     return api("/widget/api/identities/switch", { method: "POST", body: { identity: String(i.number) } })
-      .then(() => loadContext()).catch((e) => toast(e.message, false))
+      .then(() => { setActing("bridge"); return loadContext(); }).catch((e) => toast(e.message, false))
       .finally(() => { if (btn) btn.disabled = false; });
   }
 
-  function openIdentitySwitchModal(others) {
-    const body = modalBody("Switch identity");
-    const list = el("div", { class: "menu-list" });
-    others.forEach((i) => {
-      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); switchIdentity(i); } },
-        [icon("user-profile"), el("span", { class: "label", text: "@" + i.handle })]));
-    });
-    if (canCreateMore()) {
-      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); openCreateIdentity(); } },
-        [icon("plus"), el("span", { class: "label", text: "New identity" })]));
-    }
-    body.appendChild(list);
-    openModal(body);
+  function openAccounts() {
+    const remote = actingRemote();
+    const accounts = !ctx.has_profile ? [] : identities().map((i) => ({
+      avatar: i.active && identityState.profile ? identityState.profile.avatar_url : "", name: (i.active && identityState.profile && identityState.profile.display_name) || i.handle, handle: "@" + i.handle,
+      current: !remote && i.active, pick: () => { if (i.active) { setActing("bridge"); render(); } else switchIdentity(i); },
+    }));
+    // Without a profile the bridge can still act, as an identity it makes.
+    if (!ctx.has_profile && bridgeUsable()) accounts.push({ avatar: "", name: "My bridge identity", handle: "", current: !remote, pick: () => { setActing("bridge"); render(); } });
+    blueskyLogins.posting().forEach((a) => accounts.push(Object.assign(remoteProfile(a), {
+      current: !!remote && remote.did === a.did, pick: () => { setActing(a.did); render(); },
+      leave: { label: "Log out", run: () => blueskyLogins.signOut(a.did).finally(() => leftAccount(a.did)) },
+    })));
+    const add = [];
+    if (ctx.has_profile ? canCreateMore() : ctx.profile.access === "eligible") add.push({ label: ctx.has_profile ? "New bridge identity" : "Create bridge profile", run: ctx.has_profile ? openCreateIdentity : openProfileTab });
+    if (bridge.offer) add.push({ label: "Sign in to the bridge", run: () => signInToBridge("Bluesky") });
+    add.push({ label: "Sign in to a Bluesky account", run: () => signInToPost() });
+    accountSwitcher({ text: "Who Reply, Repost, Quote and Like act as here. Your own Bluesky account acts from this browser: its sign-in stays here, and the bridge never sees it.", accounts: accounts, add: add });
+  }
+  // One of the user's own accounts was signed out of here.
+  function leftAccount(id) {
+    remoteProfiles.drop(id);
+    remoteFound.clear();
+    render();
+    openAccounts();
+  }
+  // From the account's own server, which has it whatever Bluesky's AppView
+  // says of the account.
+  const remoteProfiles = accountProfiles("bluesky-bridge-account-profiles", async (did) => {
+    const login = blueskyLogins.get(did);
+    if (!login) return null;
+    const found = await onPds.call(login, "com.atproto.repo.getRecord", { params: { repo: did, collection: "app.bsky.actor.profile", rkey: "self" } });
+    const value = found.value || {}, cid = value.avatar && value.avatar.ref && value.avatar.ref.$link;
+    return {
+      name: typeof value.displayName === "string" && value.displayName.trim() ? value.displayName : login.handle,
+      avatar: typeof cid === "string" ? login.pds + "/xrpc/com.atproto.sync.getBlob?" + new URLSearchParams({ did: did, cid: cid }) : "",
+    };
+  }, () => { renderSidebar(); if (document.querySelector(".modal .account-row")) openAccounts(); });
+  // How one of the user's own accounts shows: {name, handle, avatar}.
+  function remoteProfile(login) {
+    return Object.assign({ name: login.handle, avatar: "" }, remoteProfiles.of(login.did), { handle: "@" + login.handle });
   }
 
   function openCreateIdentity() {
@@ -620,6 +651,9 @@ PAGE = Page(build_page(r"""<!doctype html>
     const all = recall(ACTING_KEY);
     all[(ctx && ctx.matrix_user_id) || ""] = choice;
     remember(ACTING_KEY, all);
+    // What the buttons show is for whoever acted before.
+    myActs.clear();
+    if (homeState) homeState.posts.forEach((p) => { p.mine = undefined; });
     // Following is whom the acting account follows.
     if (homeState && homeState.feed === "following") homeState = null;
   }
@@ -2248,17 +2282,17 @@ PAGE = Page(build_page(r"""<!doctype html>
       line.textContent = chosen ? "Reposting to " + chosen.name + "."
         : profile ? "Reposting to your profile room, " + profile.name + " (the default)."
         : "You have no profile room: pick a room for reposts.";
-      buttons.replaceChildren(
+      buttons.replaceChildren(...[
         plainButton(chosen ? "Change room" : "Choose a room", () => chooseRepostRoom(() => fill())),
         chosen ? plainButton("Reset to default", () => { setRepostRoom(""); toast("Reposts go to your profile room again.", true); fill(); }) : null,
-      );
+      ].filter(Boolean));
     }
     fill();
   }
 
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { // only what's for anyone browsing
-      renderActingCard(app);
+      renderShareTargetCard(app);
       if (inMatrixOnly()) renderRepostRoomCard(app);
       renderSourcesCard(app);
       return;
@@ -2271,44 +2305,21 @@ PAGE = Page(build_page(r"""<!doctype html>
     else renderGeneralSettings(app);
   }
 
-  // Settings: who the post buttons act as (actingRemote), the accounts
-  // signed in here, and where reposts and quotes go when that's the user's
-  // own account.
-  function renderActingCard(app) {
-    const accounts = blueskyLogins.posting();
-    const card = el("div", { class: "section" }, [
-      el("h2", { text: "Post as" }),
-      el("div", { class: "sub", text: "Who Reply, Repost, Quote and Like act as here. Your own Bluesky account acts from this browser: its sign-in stays here, and the bridge never sees it." }),
-    ]);
+  // Settings: where reposts and quotes go when the post buttons act as the
+  // user's own account (picked from the sidebar, openAccounts).
+  function renderShareTargetCard(app) {
     const current = actingRemote();
-    if (bridgeUsable() || accounts.length) {
-      const options = (bridgeUsable() ? [{ value: "bridge", label: "My bridge identity" }] : [])
-        .concat(accounts.map((a) => ({ value: a.did, label: "@" + a.handle })));
-      card.appendChild(el("div", { class: "row" }, [
-        dropdown(options, current ? current.did : "bridge", (v) => { setActing(v); render(); }, "Post as"),
-      ]));
-    }
-    accounts.forEach((a) => card.appendChild(el("div", { class: "list-item" }, [
-      el("div", { class: "meta" }, [
-        el("div", { class: "name", text: "@" + a.handle }),
-        el("div", { class: "handle", text: "Bluesky account, in this browser" }),
-      ]),
-      small(plainButton("Log out", (e) => {
-        e.currentTarget.disabled = true;
-        blueskyLogins.signOut(a.did).finally(() => { remoteFound.clear(); render(); });
-      })),
-    ])));
-    card.appendChild(el("div", { class: "row" }, [plainButton(accounts.length ? "Add another account" : "Use my Bluesky account", () => signInToPost())]));
-    if (current && inMatrixOnly()) {
-      card.appendChild(el("div", { class: "sub", text: "Reposts and quotes go to:" }));
-      card.appendChild(el("div", { class: "row" }, [dropdown([
+    if (!current || !inMatrixOnly()) return;
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Reposts and quotes" }),
+      el("div", { class: "sub", text: "Where they go when you post as " + remoteProfile(current).handle + "." }),
+      el("div", { class: "row" }, [dropdown([
         { value: "", label: "Ask each time" },
         { value: "network", label: "Bluesky only" },
         { value: "matrix", label: "Matrix only" },
         { value: "both", label: "Both" },
-      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]));
-    }
-    app.appendChild(card);
+      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]),
+    ]));
   }
 
   // Settings > Notifications: which of the bot's notifications you get,
@@ -2363,7 +2374,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderGeneralSettings(app) {
     renderSourcesCard(app);
-    renderActingCard(app);
+    renderShareTargetCard(app);
     if (actingRemote() && inMatrixOnly()) renderRepostRoomCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
