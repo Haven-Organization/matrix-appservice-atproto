@@ -284,3 +284,16 @@ def test_page_reposts_into_matrix_without_the_bridge(act):
     for marker in ("function inMatrixOnly", "linkCardContent(", "bluesky-bridge-matrix-reposts", "bluesky-bridge-repost-room",
                    "Default Repost Room", "openHavenCreateProfile"):
         assert marker in page
+
+
+def test_a_reply_can_carry_a_file(act):
+    add_account(act.env)
+    _mirror(act)
+    media = {"msgtype": "m.image", "url": "mxc://example.org/cat", "filename": "cat.jpg",
+             "info": {"mimetype": "image/jpeg", "w": 10, "h": 10, "thumbnail_url": "mxc://x/y"}}
+    assert _post(act, "reply", {"uri": POST_URI, "content": {"body": "", "media": media}}).status_code == 200
+    _, content, _ = act.synapse.sent[0]
+    assert content["msgtype"] == "m.image" and content["url"] == "mxc://example.org/cat" and content["body"] == "cat.jpg"
+    assert content["info"] == {"mimetype": "image/jpeg", "w": 10, "h": 10} and "formatted_body" not in content
+    bad = {"msgtype": "m.file", "url": "mxc://example.org/doc"}
+    assert _post(act, "reply", {"uri": POST_URI, "content": {"body": "x", "media": bad}}).status_code == 400
