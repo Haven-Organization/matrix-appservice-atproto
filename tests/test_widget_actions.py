@@ -277,3 +277,10 @@ def test_page_has_the_post_buttons(act):
     for marker in ("function buttonsFor", "/widget/api/post/mine", "/widget/api/post/prepare", "/widget/api/post/react",
                    "/widget/api/post/reply", "bluesky-bridge-cross-post-replies"):
         assert marker in page
+
+
+def test_page_reposts_into_matrix_without_the_bridge(act):
+    page = base._page_text(act.env.client)
+    for marker in ("function inMatrixOnly", "linkCardContent(", "bluesky-bridge-matrix-reposts", "bluesky-bridge-repost-room",
+                   "Default Repost Room", "openHavenCreateProfile"):
+        assert marker in page
