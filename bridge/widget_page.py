@@ -1424,7 +1424,8 @@ PAGE = Page(build_page(r"""<!doctype html>
       lookup.then((found) => { if (found) onChange(); });
     }
     const relations = [];
-    if (post.in_reply_to) {
+    // Not in a thread where the post it answers shows just above.
+    if (post.in_reply_to && !(opts && opts.inThread)) {
       const hint = post.reply_hint_display_name || post.reply_hint_handle;
       relations.push(relationLine("↩", "reply to", hint || "", "", hint ? "'s post" : " a post", () => openThreadView(post.in_reply_to)));
     }
@@ -2101,9 +2102,9 @@ PAGE = Page(build_page(r"""<!doctype html>
       content.innerHTML = "";
       if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
       content.appendChild(threadLayout(
-        (data.ancestors || []).map((p) => renderLiveCard(p)),
-        renderLiveCard(data.post, { focused: true }),
-        sentReplyCards(data.post.uri, data.replies).concat((data.replies || []).map((reply) => ({ post: renderLiveCard(reply), answer: reply.op_reply ? renderLiveCard(reply.op_reply) : null })))));
+        (data.ancestors || []).map((p, i) => renderLiveCard(p, { inThread: i > 0 })),
+        renderLiveCard(data.post, { focused: true, inThread: (data.ancestors || []).length > 0 }),
+        sentReplyCards(data.post.uri, data.replies).concat((data.replies || []).map((reply) => ({ post: renderLiveCard(reply, { inThread: true }), answer: reply.op_reply ? renderLiveCard(reply.op_reply, { inThread: true }) : null })))));
     }).catch((e) => {
       content.innerHTML = "";
       content.appendChild(pageFailed(e, "Couldn't load that thread.", render));
