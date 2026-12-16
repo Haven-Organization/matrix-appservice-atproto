@@ -50,6 +50,7 @@ from bridge.additional_domains import AdditionalDomainHosts, _widget_path
 from bridge.domains import AdditionalLabelHosts, HandleDomains, build_handle_domains, refresh_grant_domains
 from bridge.widget_ui import WidgetCors
 from bridge.widget_browse import router as widget_browse_router
+from bridge.widget_actions import router as widget_actions_router
 from bridge.repository import BridgeRepository
 from bridge.safe_network import public_client
 from bridge.storage import open_repository
@@ -388,5 +389,6 @@ def create_app(
     app.include_router(appservice_router)
     app.include_router(widget_router)
     app.include_router(widget_browse_router)
+    app.include_router(widget_actions_router)
     app.add_exception_handler(PdsError, pds_error_handler)
     return app

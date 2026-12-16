@@ -317,6 +317,8 @@ async def widget_context(request: Request) -> JSONResponse:
             "has_profile": own is not None,
             "has_profile_room": own is not None and bool(own.profile_room_id),
             "can_import": await may_import(app, user),
+            # Where the post buttons' reposts go: the active identity's Profile Room.
+            "profile_room": own.profile_room_id if own is not None and own.profile_room_id else None,
             "profile": await _default_profile(request, user, own),
             # The active identity's: what acts for them outside their
             # Profile Rooms. Every identity is in "identities".
