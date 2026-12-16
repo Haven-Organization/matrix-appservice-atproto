@@ -13,7 +13,10 @@ These routes do the rest:
   ``reactions``: ``[{key, events}]``, their other emoji on its Matrix
   copy), whether it takes emoji reactions (``reacts``: never, Bluesky has
   only likes) and, for one mirrored into Matrix, where (``room_id``,
-  ``event_id``) and whether they are in that room (``member``).
+  ``event_id``) and whether they are in that room (``member``). For a
+  post of one of the user's identities, who sent it in Matrix (``own``,
+  as ``post/own``'s ``by``) and whether an edit reaches Bluesky
+  (``editable``).
 - ``POST /widget/api/post/prepare`` ``{uri, purpose}``: makes sure the
   post is in Matrix, importing it if need be (without inviting the user),
   and says where, with its event (for a record of it) and the user's
@@ -27,6 +30,21 @@ These routes do the rest:
   user isn't in the post's room. The bot sends it in the post's thread
   with an MSC4144 per-message profile naming the user, and it is
   published as their reply, as if they had sent it.
+- ``POST /widget/api/post/own`` ``{uri}`` or ``{room_id, event_id}``: one
+  of the user's own posts in Matrix, to edit or delete: who sent it
+  (``by``: "user", which the user's client changes itself, or "bridge", a
+  reply the bot sent for them), its words as they stand, and whether an
+  edit reaches Bluesky (``editable``). Bluesky has no edits: the bridge
+  carries an edit of a Profile Room post (``bridge.edit_bridge``, which
+  changes the record in place or publishes it again) but none of a reply,
+  so only the user's own Profile Room posts are editable.
+- ``POST /widget/api/post/edit``: the ActivityPub bridge's route for
+  editing a reply the bot sent; here it only says why that can't be done.
+- ``POST /widget/api/post/delete`` (as ``own``): a reply the bot sent for
+  the user, deleted on Bluesky as their redaction would delete it
+  (``bridge.profile_posts.maybe_handle_redaction``), then redacted. Haven
+  calls these too, signed in the way the widget is
+  (``/widget/api/session``).
 
 The user's likes and reposts are their identity's own records (``records``),
 each tied to the Matrix event it was made from, so nothing new is stored.
@@ -43,7 +61,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from bridge.commands import bot_mxid, import_needs_profile, may_import
+from bridge.commands import bot_mxid, import_needs_profile, is_own_bot, may_import
 from bridge.follows import now_timestamp
 from bridge.identities import acting_account
 from bridge.interactions import LIKE_COLLECTION, _bare_emoji
@@ -53,7 +71,7 @@ from bridge.pds import PdsError, Write
 from bridge.post_counts import refresh_counts
 from bridge.post_lookup import PostRef, _cid_from_network, locate_post_by_uri
 from bridge.post_mirroring import REPOST_COLLECTION, import_post
-from bridge.profile_posts import EVENT_CARD_KEY, publish_event_as_posts
+from bridge.profile_posts import EVENT_CARD_KEY, maybe_handle_redaction, publish_event_as_posts
 from bridge.repository import Account, RecordRow
 from bridge.synapse_client import SynapseError
 from bridge.widget import _session_user, require_local_user, require_room
@@ -205,6 +223,7 @@ async def post_mine(request: Request) -> JSONResponse:
     likes = await _records_about(request, account, LIKE_COLLECTION, set(uris)) if account else {}
     reposts = await _records_about(request, account, REPOST_COLLECTION, set(uris)) if account else {}
     rooms: dict[str, bool] = {}
+    dids = await _own_dids(request, user)
     for uri in uris:
         mine = posts[uri]
         found = await locate_post_by_uri(app, uri)
@@ -218,6 +237,10 @@ async def post_mine(request: Request) -> JSONResponse:
         if found.room_id not in rooms:
             rooms[found.room_id] = await _is_member(request, user, found.room_id)
         mine.update(room_id=found.room_id, event_id=found.event_id, member=rooms[found.room_id])
+        own = await _own_event(request, user, uri, dids)
+        if own is not None:
+            mine["own"] = own[2]
+            mine["editable"] = await _edit_reaches_bluesky(request, user, own[1], own[2])
         if not rooms[found.room_id]:
             continue
         # Reactions in Matrix the records don't show: one still waiting
@@ -484,3 +507,151 @@ async def post_reply(request: Request) -> JSONResponse:
         raise HTTPException(502, "The reply is in Matrix, but it couldn't be published to Bluesky.")
     refresh_counts(request.app, uri)
     return JSONResponse({"room_id": parent.room_id, "event_id": event_id})
+
+
+async def _own_dids(request: Request, user: str) -> set[str]:
+    return {account.did for account in await request.app.state.repository.list_accounts_for_user(user)}
+
+
+def _sent_as(request: Request, user: str, event: dict[str, Any]) -> str | None:
+    """"user" for the user's own event, "bridge" for one the bot sent for
+    them (a widget reply: the caller has checked it was published as one
+    of their identities' posts), unless it names someone else as its
+    MSC4144 profile; else None."""
+    if event.get("sender") == user:
+        return "user"
+    if not is_own_bot(request.app.state.config, event.get("sender") or ""):
+        return None
+    profile = (event.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    return "bridge" if profile is None or (isinstance(profile, dict) and profile.get("id") == user) else None
+
+
+async def _own_event(
+    request: Request, user: str, uri: str, dids: set[str] | None = None
+) -> tuple[RecordRow, dict[str, Any], str] | None:
+    """The record of the user's post ``uri``, the Matrix event it was made
+    from (its ``room_id`` added) and who sent that, or None if it isn't one."""
+    did, _, rest = uri.removeprefix("at://").partition("/")
+    collection, _, rkey = rest.partition("/")
+    if collection != POST_COLLECTION or did not in (dids if dids is not None else await _own_dids(request, user)):
+        return None
+    repository = request.app.state.repository
+    row = await repository.get_record(did, POST_COLLECTION, rkey)
+    if row is None or not row.matrix_event_id:
+        return None
+    try:
+        room_id = json.loads(row.source).get("room_id")
+    except (ValueError, AttributeError):
+        room_id = None
+    if not isinstance(room_id, str) or not room_id:
+        account = await repository.get_account(did)
+        room_id = account.profile_room_id if account is not None else None
+    if not room_id:
+        return None
+    try:
+        event = await request.app.state.synapse.get_event(room_id, row.matrix_event_id, as_user_id=bot_mxid(request.app.state.config))
+    except SynapseError:
+        return None
+    if event is None:
+        return None
+    by = _sent_as(request, user, event)
+    return (row, dict(event, room_id=room_id, event_id=row.matrix_event_id), by) if by else None
+
+
+async def _own_post(request: Request, user: str, body: dict[str, Any]) -> tuple[RecordRow, dict[str, Any], str]:
+    """The user's post the request names, its Matrix event and who sent it."""
+    if body.get("uri") is not None:
+        uris = [_uri(body)]
+    else:
+        room_id, event_id = body.get("room_id"), body.get("event_id")
+        if not isinstance(room_id, str) or not isinstance(event_id, str) or not event_id.startswith("$"):
+            raise HTTPException(400, "Name the post by uri, or by room_id and event_id.")
+        dids = await _own_dids(request, user)
+        uris = [
+            f"at://{row.did}/{row.collection}/{row.rkey}"
+            for row in await request.app.state.repository.get_records_for_event(event_id)
+            if row.collection == POST_COLLECTION and row.did in dids
+        ][:1]
+    for uri in uris:
+        found = await _own_event(request, user, uri)
+        if found is not None and (body.get("uri") is not None or found[1]["room_id"] == body.get("room_id")):
+            return found
+    raise HTTPException(404, "That isn't one of your posts, or it is gone from Matrix.")
+
+
+async def _current_content(request: Request, event: dict[str, Any]) -> dict[str, Any]:
+    """The post's content as it stands: its latest edit's, if any."""
+    content = event.get("content") or {}
+    try:
+        edits = await request.app.state.synapse.get_relations(
+            event["room_id"], event["event_id"], "m.replace", as_user_id=bot_mxid(request.app.state.config)
+        )
+    except (SynapseError, httpx.HTTPError):
+        edits = []
+    edits = [e for e in edits if e.get("sender") == event.get("sender") and isinstance((e.get("content") or {}).get("m.new_content"), dict)]
+    if edits:
+        content = max(edits, key=lambda e: e.get("origin_server_ts") or 0)["content"]["m.new_content"]
+    return content
+
+
+async def _edit_reaches_bluesky(request: Request, user: str, event: dict[str, Any], by: str) -> bool:
+    """Whether an edit of ``event`` changes its Bluesky post: one the user
+    sent in their own Profile Room (``bridge.edit_bridge``), a message or
+    reply and not a quote or repost record (MSC4501, edited from an MSC4501
+    client). The bridge doesn't carry edits of replies elsewhere."""
+    if by != "user":
+        return False
+    account = await request.app.state.repository.get_account_for_profile_room(event["room_id"])
+    content = event.get("content") or {}
+    return (
+        account is not None and account.matrix_user_id == user
+        and content.get("msgtype") in ("m.text", "m.notice", *_MEDIA_MSGTYPES)
+        and not any(k.startswith("org.matrix.msc4501.") for k in content)
+    )
+
+
+@router.post("/widget/api/post/own")
+async def post_own(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    _row, event, by = await _own_post(request, user, await _json(request))
+    content = await _current_content(request, event)
+    media = {k: content[k] for k in ("msgtype", "url", "info", "filename") if k in content} if content.get("msgtype") in _MEDIA_MSGTYPES else None
+    text = content.get("body") if isinstance(content.get("body"), str) else ""
+    if media and not (isinstance(content.get("filename"), str) and content["filename"] != text):
+        text = ""  # no caption: the body is the file's name
+    out: dict[str, Any] = {
+        "room_id": event["room_id"], "event_id": event["event_id"], "by": by, "body": text,
+        "media": media, "editable": await _edit_reaches_bluesky(request, user, event, by),
+    }
+    if text and content.get("format") == "org.matrix.custom.html" and isinstance(content.get("formatted_body"), str):
+        out["formatted_body"] = content["formatted_body"]
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/widget/api/post/edit")
+async def post_edit(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    _row, _event, by = await _own_post(request, user, await _json(request))
+    if by == "user":
+        raise HTTPException(409, "You sent this one yourself: change it in Matrix.")
+    raise HTTPException(409, "Bluesky has no edits, and the bridge doesn't change a reply there once it is out: delete it and reply again.")
+
+
+@router.post("/widget/api/post/delete")
+async def post_delete(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    _row, event, by = await _own_post(request, user, await _json(request))
+    if by != "bridge":
+        raise HTTPException(409, "You sent this one yourself: delete it in Matrix.")
+    room_id, event_id = event["room_id"], event["event_id"]
+    # Bluesky first, as the user's own redaction would: the bot's, coming
+    # back from the homeserver, then finds nothing left to delete.
+    await maybe_handle_redaction(request, {
+        "type": "m.room.redaction", "sender": user, "room_id": room_id,
+        "redacts": event_id, "content": {"redacts": event_id},
+    })
+    try:
+        await request.app.state.synapse.redact_event(room_id, event_id, as_user_id=bot_mxid(request.app.state.config))
+    except (SynapseError, httpx.HTTPError) as exc:
+        raise HTTPException(502, "Deleted on Bluesky, but couldn't remove it from Matrix.") from exc
+    return JSONResponse({"ok": True})

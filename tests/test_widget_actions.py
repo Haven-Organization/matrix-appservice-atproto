@@ -297,3 +297,99 @@ def test_a_reply_can_carry_a_file(act):
     assert content["info"] == {"mimetype": "image/jpeg", "w": 10, "h": 10} and "formatted_body" not in content
     bad = {"msgtype": "m.file", "url": "mxc://example.org/doc"}
     assert _post(act, "reply", {"uri": POST_URI, "content": {"body": "x", "media": bad}}).status_code == 400
+
+
+# Own posts: edit and delete.
+
+OWN_POST = f"at://{OWN_DID}/app.bsky.feed.post/3kown"
+OWN_REPLY = f"at://{OWN_DID}/app.bsky.feed.post/3kreply"
+
+
+def _own_post_record(act, rkey, room_id, event_id):
+    source = json.dumps({"kind": "matrix_post", "v": 6, "room_id": room_id, "event_id": event_id, "part": 0})
+    base._run(act.env, act.env.repository.commit_repo(
+        OWN_DID, rev="r", commit_cid="c", commit_block=b"", data_cid="d",
+        upserts=[RecordRow(OWN_DID, "app.bsky.feed.post", rkey, "bafyown", source, event_id)], deletes=[],
+    ))
+
+
+@pytest.fixture
+def own(act):
+    """A post the user sent in their Profile Room, and a reply the bot
+    carried for them in someone else's room."""
+    add_account(act.env)
+    act.synapse.events[(PROFILE_ROOM, "$mine")] = {
+        "type": "m.room.message", "sender": USER, "event_id": "$mine", "content": {"msgtype": "m.text", "body": "first words"},
+    }
+    act.synapse.events[(REMOTE_ROOM, "$carried")] = {
+        "type": "m.room.message", "sender": act.bot, "event_id": "$carried",
+        "content": {"msgtype": "m.text", "body": "a reply", "com.beeper.per_message_profile": {"id": USER, "displayname": "Alice"},
+                    "m.relates_to": {"rel_type": "m.thread", "event_id": POST_EVENT}},
+    }
+    _own_post_record(act, "3kown", PROFILE_ROOM, "$mine")
+    _own_post_record(act, "3kreply", REMOTE_ROOM, "$carried")
+    act.mirrored[OWN_POST] = PostRef(OWN_POST, "bafyown", PROFILE_ROOM, "$mine", USER, OWN_POST, "bafyown")
+    act.mirrored[OWN_REPLY] = PostRef(OWN_REPLY, "bafyown", REMOTE_ROOM, "$carried", USER, POST_URI, "bafypost")
+    act.synapse.redacted = []
+
+    async def redact_event(room_id, event_id, *, as_user_id, reason=None):
+        act.synapse.redacted.append((room_id, event_id, as_user_id))
+
+    act.synapse.redact_event = redact_event
+    return act
+
+
+def test_mine_says_which_posts_are_the_users_own(own):
+    _mirror(own)
+    posts = _post(own, "mine", {"uris": [OWN_POST, OWN_REPLY, POST_URI]}).json()["posts"]
+    assert posts[OWN_POST]["own"] == "user" and posts[OWN_POST]["editable"] is True
+    # Bluesky has no edits, and the bridge carries none of a reply.
+    assert posts[OWN_REPLY]["own"] == "bridge" and posts[OWN_REPLY]["editable"] is False
+    assert "own" not in posts[POST_URI]
+    # Not someone else's.
+    assert "own" not in _post(own, "mine", {"uris": [OWN_POST]}, user=base.STRANGER).json()["posts"][OWN_POST]
+
+
+def test_own_reads_the_post_as_it_stands(own):
+    own.synapse.relations[(PROFILE_ROOM, "$mine")] = [
+        {"sender": USER, "origin_server_ts": 2, "content": {"m.new_content": {"msgtype": "m.text", "body": "second words"}}},
+        {"sender": "@else:example.org", "origin_server_ts": 3, "content": {"m.new_content": {"msgtype": "m.text", "body": "not theirs"}}},
+    ]
+    answer = _post(own, "own", {"uri": OWN_POST}).json()
+    assert answer == {"room_id": PROFILE_ROOM, "event_id": "$mine", "by": "user", "body": "second words", "media": None, "editable": True}
+    by_event = _post(own, "own", {"room_id": REMOTE_ROOM, "event_id": "$carried"}).json()
+    assert by_event["by"] == "bridge" and by_event["editable"] is False and by_event["body"] == "a reply"
+    assert _post(own, "own", {"room_id": PROFILE_ROOM, "event_id": "$carried"}).status_code == 404
+    assert _post(own, "own", {"uri": POST_URI}).status_code == 404
+    assert _post(own, "own", {"uri": OWN_POST}, user=base.STRANGER).status_code == 404
+
+
+def test_a_bot_event_for_someone_else_is_not_the_users(own):
+    own.synapse.events[(REMOTE_ROOM, "$carried")]["content"]["com.beeper.per_message_profile"] = {"id": base.STRANGER}
+    assert _post(own, "own", {"uri": OWN_REPLY}).status_code == 404
+    assert "own" not in _post(own, "mine", {"uris": [OWN_REPLY]}).json()["posts"][OWN_REPLY]
+
+
+def test_deleting_a_carried_reply_deletes_it_on_bluesky_then_in_matrix(own):
+    assert _post(own, "delete", {"uri": OWN_REPLY}).json() == {"ok": True}
+    assert [r.rkey for r in _records(own, "app.bsky.feed.post")] == ["3kown"]
+    assert own.synapse.redacted == [(REMOTE_ROOM, "$carried", own.bot)]
+
+
+def test_what_the_user_sent_themselves_is_changed_in_matrix(own):
+    refused = _post(own, "delete", {"uri": OWN_POST})
+    assert refused.status_code == 409 and "in Matrix" in refused.json()["detail"]
+    assert len(_records(own, "app.bsky.feed.post")) == 2 and own.synapse.redacted == []
+    assert _post(own, "delete", {"uri": OWN_REPLY}, user=base.STRANGER).status_code == 404
+
+
+def test_a_carried_reply_cant_be_edited(own):
+    refused = _post(own, "edit", {"uri": OWN_REPLY, "content": {"body": "new"}})
+    assert refused.status_code == 409 and "no edits" in refused.json()["detail"]
+    assert own.synapse.sent == []
+
+
+def test_page_has_the_own_post_menu(act):
+    page = base._page_text(act.env.client)
+    for marker in ("function ownMenu", "/widget/api/post/own", "/widget/api/post/delete", "editContent(", "You deleted this post."):
+        assert marker in page

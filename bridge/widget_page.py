@@ -1265,6 +1265,67 @@ PAGE = Page(build_page(r"""<!doctype html>
     }).open();
   }
 
+  // The user's own posts: Edit and Delete. Through the bridge, a post the
+  // user sent in Matrix is changed by their client through the widget API;
+  // a reply the bridge sent for them (post/reply), by the bridge. Bluesky
+  // has no edits: the bridge carries one of a Profile Room post only
+  // (mine.editable), so a reply offers Delete alone. As their own account,
+  // Delete is the post record's deletion on its PDS.
+  function ownOnNetwork(post, login) {
+    return (post.author.did || (recordPath(post.uri || "") || {}).repo || "") === login.did;
+  }
+  function ownMenu(post, onChange) {
+    const login = actingRemote();
+    const mine = post.mine || {};
+    if (login ? !ownOnNetwork(post, login) : !(actingViaBridge() && mine.own)) return null;
+    return moreMenu([
+      !login && mine.editable ? { label: "Edit", run: () => editOwn(post, onChange) } : null,
+      { label: "Delete", danger: true,
+        confirm: { title: "Delete this post?", text: login ? "It's deleted on Bluesky." : "It's deleted on Bluesky and in Matrix.", button: "Delete", danger: true },
+        run: () => (login ? deleteOnNetwork(login, post, onChange) : deleteOwn(post, onChange)).catch((e) => toast(e.message, false)) },
+    ], "Your post");
+  }
+  function ownAsked(post) {
+    return api("/widget/api/post/own", { method: "POST", body: { uri: post.uri } });
+  }
+  async function editOwn(post, onChange) {
+    let own;
+    try { own = await ownAsked(post); } catch (e) { toast(e.message, false); return; }
+    if (!own.editable || own.by !== "user") { toast("Bluesky has no edits for this post. Delete it and post again instead.", false); return; }
+    composerModal({
+      title: "Edit your post", placeholder: own.media ? "Caption (optional)" : "Write something\u2026", rows: 4,
+      initial: own.body, packs: myPacks(), sendLabel: () => "Save",
+      onSend: async (composed) => {
+        if (!own.media && !composed.body) throw new Error("Write something first.");
+        await askPostCaps();
+        if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to edit it.");
+        sent(await widgetHost.sendEvent(own.room_id, "m.room.message", editContent(composed, own.event_id, own.media)));
+        post.content_html = composed.format ? composed.formatted_body : textHtml(composed.body);
+        toast("Edited. The bridge updates it on Bluesky in a moment.", true);
+        onChange();
+      },
+    }).open();
+  }
+  async function deleteOwn(post, onChange) {
+    const own = await ownAsked(post);
+    if (own.by === "user") {
+      await askPostCaps();
+      if (!canSend("m.room.redaction")) throw new Error("Your Matrix client didn't allow this widget to delete it.");
+      sent(await widgetHost.redact(own.room_id, own.event_id));
+    } else {
+      await patiently(() => api("/widget/api/post/delete", { method: "POST", body: { uri: post.uri } }));
+    }
+    post.deleted = true;
+    toast("Deleted.", true);
+    onChange();
+  }
+  async function deleteOnNetwork(login, post, onChange) {
+    await onPds.remove(login, post.uri);
+    post.deleted = true;
+    toast("Deleted on Bluesky.", true);
+    onChange();
+  }
+
   // A reply: sent by the user in the post's thread when they are in its
   // room, otherwise by the bridge for them (with their name and picture).
   // With a Profile Room, optionally also cross-posted there (Haven's
@@ -1339,6 +1400,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
   }
   function renderPostCard(post, onChange, opts) {
+    if (post.deleted) return el("div", { class: "post-card post-gone muted", text: "You deleted this post." });
     if (!ctx) drawnEarly.push(onChange);
     if (post.lookup) {
       const lookup = post.lookup;
@@ -1370,7 +1432,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         type: m.type, url: m.url, full: m.full_url, description: m.description, poster: m.poster, aspect: m.aspect,
         start: m.type === "video" ? (video, fail) => playStream(video, m.url, fail) : null,
       })),
-      actions: buttonsFor(post, onChange).concat([post.already_imported && !outsider && !bridge.absent
+      actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange), post.already_imported && !outsider && !bridge.absent
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
           ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange))
