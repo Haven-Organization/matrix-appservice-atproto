@@ -23,11 +23,12 @@ import re
 import secrets
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from bridge.atproto import cbor
 from bridge.atproto.identity import fetch_public, parse_account_reference, post_url, resolve_handle
 from bridge.atproto.keys import SigningKey
 from bridge.atproto.service_auth import service_auth_token
@@ -565,6 +566,27 @@ async def browse_profile_posts(request: Request, actor: str, cursor: str = "") -
     )
 
 
+async def _own_profile_record(app: Any, did: str) -> dict[str, Any]:
+    """The account's ``app.bsky.actor.profile`` as this PDS has it."""
+    try:
+        found = await app.state.pds.get_record(did, "app.bsky.actor.profile", "self")
+        record = cbor.decode(found[1]) if found is not None else {}
+    except Exception:
+        logger.info("Could not read the profile record of %s", did, exc_info=True)
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _own_blob_url(app: Any, did: str, blob: Any) -> str | None:
+    """Where this PDS serves one of the account's own images."""
+    ref = blob.get("ref") if isinstance(blob, dict) else None
+    cid = ref.get("$link") if isinstance(ref, dict) else str(ref) if ref is not None else ""
+    if not cid or not re.fullmatch(r"[a-z2-7]{20,100}", cid):
+        return None
+    base = app.state.config.bridge.public_base_url.rstrip("/")
+    return f"{base}/xrpc/com.atproto.sync.getBlob?did={quote(did, safe='')}&cid={cid}"
+
+
 @router.get("/widget/api/profile")
 async def own_profile(request: Request) -> JSONResponse:
     """The user's own Bluesky profile for the Profile page: what the
@@ -581,10 +603,16 @@ async def own_profile(request: Request) -> JSONResponse:
     except HTTPException:
         # Not (yet) known to the AppView: a new account, or one never
         # announced to the relays.
+        # Or one the AppView won't show (taken down): its own record, from
+        # this PDS, still has its name and pictures.
         indexed = False
+        record = await _own_profile_record(app, own.did)
         view = {
-            "did": own.did, "handle": handle, "display_name": handle, "avatar_url": None, "bio_html": "",
-            "banner_url": None, "followers_count": 0, "follows_count": 0, "posts_count": 0,
+            "did": own.did, "handle": handle, "display_name": str(record.get("displayName") or "") or handle,
+            "avatar_url": _own_blob_url(app, own.did, record.get("avatar")),
+            "bio_html": _bio_html(str(record.get("description") or "")),
+            "banner_url": _own_blob_url(app, own.did, record.get("banner")),
+            "followers_count": 0, "follows_count": 0, "posts_count": 0,
             "url": f"https://bsky.app/profile/{handle}", "is_local": True, "is_self": True,
         }
     name = topic = ""

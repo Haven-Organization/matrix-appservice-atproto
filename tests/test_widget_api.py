@@ -421,6 +421,27 @@ def test_own_profile_and_edit(env):
     data = env.client.get("/widget/api/profile", headers=auth()).json()
     assert data["has_profile"] and data["handle"] == "alice.example.org" and data["room_name"] == "Alice"
     assert data["indexed"] is False  # the stand-in AppView doesn't know this account
+    assert data["display_name"] == "alice.example.org" and data["avatar_url"] is None
+
+
+def test_own_profile_from_the_pds_when_the_appview_wont_show_it(env, monkeypatch):
+    from bridge.atproto import cbor
+    from bridge.atproto.cid import CID
+
+    add_account(env)
+    avatar = CID.for_raw(b"avatar")
+    record = {"$type": "app.bsky.actor.profile", "displayName": "Alice", "description": "hi there",
+              "avatar": {"$type": "blob", "ref": avatar, "mimeType": "image/jpeg", "size": 6}}
+
+    async def get_record(did, collection, rkey):
+        assert (did, collection, rkey) == (OWN_DID, "app.bsky.actor.profile", "self")
+        return None, cbor.encode(record)
+
+    monkeypatch.setattr(env.client.app.state.pds, "get_record", get_record, raising=False)
+    data = env.client.get("/widget/api/profile", headers=auth()).json()
+    assert data["indexed"] is False and data["display_name"] == "Alice" and "hi there" in data["bio_html"]
+    assert data["avatar_url"].endswith(f"/xrpc/com.atproto.sync.getBlob?did={OWN_DID.replace(':', '%3A')}&cid={avatar}")
+    assert data["banner_url"] is None
 
     response = env.client.post("/widget/api/profile", json={"display_name": " Alice B ", "bio": "hi"}, headers=auth())
     assert response.status_code == 200
