@@ -651,7 +651,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   // buttons act as. Its tokens stay in this browser. OAuth needs the
   // bridge, which takes the code the account's server sends back; an app
   // password needs nothing else.
-  function signInToPost(then) {
+  // again: {handle, error}, when a sign-in on the server's page failed.
+  function signInToPost(then, again) {
     const oauth = !!sessionId && !bridge.absent;
     const body = modalBody("Your Bluesky account");
     const handle = el("input", { type: "text", placeholder: "alice.bsky.social", autocomplete: "username", "aria-label": "Handle" });
@@ -663,6 +664,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     body.appendChild(el("div", { class: "sub small", text: (oauth ? "Leave it empty to sign in on your Bluesky server's own page instead. " : "")
       + "Bluesky makes app passwords in Settings, Privacy and security, App passwords." }));
     body.appendChild(error);
+    if (again) { handle.value = again.handle; error.show(again.error); }
     let busy = false;
     async function go(e) {
       const btn = e.currentTarget;
@@ -676,28 +678,39 @@ PAGE = Page(build_page(r"""<!doctype html>
       // Opened now, while the click still allows it, and sent to the sign-in
       // page once there is one.
       const popup = secret ? null : window.open("", "bluesky-bridge-login", "width=500,height=700");
+      const closePopup = () => { if (popup && !popup.closed) popup.close(); };
+      const waiting = secret ? null : waitingDialog({
+        title: "Waiting for your Bluesky server",
+        text: "Approve the sign-in for " + who + " on the page that opens. This closes by itself once you have.",
+        onstop: closePopup,
+      });
       try {
-        const login = secret ? await blueskyLogins.withPassword(who, secret) : await signInWithOAuth(who, popup);
+        const login = secret ? await blueskyLogins.withPassword(who, secret) : await signInWithOAuth(who, popup, waiting);
         setActing(login.did);
         remoteFound.clear();
-        closeModal();
+        if (waiting) waiting.close(); else closeModal();
         toast("Signed in. The buttons now act as @" + login.handle + ".", true);
         if (then) then(); else render();
       } catch (err) {
-        if (popup && !popup.closed) popup.close();
-        error.show((err.message || String(err)) + (secret ? "" : " You can use an app password instead."));
+        if (err.cancelled) return;
+        const said = err.message || String(err);
+        if (secret) { error.show(said); return; }
+        closePopup();
+        waiting.close();
+        signInToPost(then, { handle: who, error: said + " You can use an app password instead." });
       } finally {
         busy = false;
         btn.disabled = false;
       }
     }
-    password.addEventListener("keydown", (e) => { if (e.key === "Enter") go({ currentTarget: signInBtn }); });
+    password.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go({ currentTarget: signInBtn }); } });
     const signInBtn = primaryButton("Sign In", go);
     body.appendChild(modalActions([plainButton("Cancel", closeModal), signInBtn]));
     openModal(body);
     setTimeout(() => handle.focus(), 0);
   }
-  async function signInWithOAuth(handle, popup) {
+  // waiting: the dialog shown meanwhile, where the user can give up.
+  async function signInWithOAuth(handle, popup, waiting) {
     // The page is known by the bridge's client metadata, whose own address
     // has to be the one it names.
     const clientId = new URL(bridge.url("/widget/api/direct_login/client_metadata.json"), location.href).href;
@@ -706,8 +719,14 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (!meta || meta.client_id !== clientId || !Array.isArray(meta.redirect_uris)) throw new Error("Signing in on your server's page isn't set up for this address.");
     return blueskyLogins.withOAuth(handle, clientId, meta.redirect_uris[0],
       () => api("/widget/api/direct_login/start", { method: "POST" }).then((d) => d.state),
-      (state) => api("/widget/api/direct_login/code?state=" + encodeURIComponent(state)),
+      async (state) => {
+        waiting.check();
+        const answer = await api("/widget/api/direct_login/code?state=" + encodeURIComponent(state));
+        waiting.check();
+        return answer;
+      },
       (url) => {
+        waiting.check();
         if (popup && !popup.closed) popup.location.href = url;
         else window.open(url, "bluesky-bridge-login", "width=500,height=700");
       });
