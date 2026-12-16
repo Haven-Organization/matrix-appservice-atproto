@@ -882,13 +882,19 @@ PAGE = Page(build_page(r"""<!doctype html>
       openModal(body, () => resolve(answer ? SHARE_TARGETS[answer] : null));
     });
   }
-  // The composer's file, put on the account's PDS: an images embed, or
-  // null without one. Checked before anything is posted.
+  // The composer's file, put on the account's PDS: an images or video
+  // embed, or null without one. Checked before anything is posted.
   function remoteFileFits(composed) {
-    if (composed.file && !/^image\//.test(composed.file.type || "")) throw new Error("Only pictures can go to Bluesky from here.");
+    const type = composed.file ? composed.file.type || "" : "image/";
+    if (/^video\//.test(type)) videoFits(composed.file);
+    else if (!/^image\//.test(type)) throw new Error("Only pictures and MP4 videos can go to Bluesky from here.");
   }
   async function remoteMedia(login, composed) {
-    return composed.file ? onPds.picture(login, composed.file) : null;
+    const file = composed.file;
+    if (!file) return null;
+    if (!/^video\//.test(file.type || "")) return onPds.picture(login, file);
+    const dims = await mediaSize(file, "video").catch(() => null);
+    return onPds.video(login, file, dims && dims.w && dims.h ? { width: dims.w, height: dims.h } : null);
   }
   // A repost on Bluesky, unless the account made one already.
   async function networkRepost(login, post) {
@@ -1101,7 +1107,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   // A quote as the user's own account: a post of theirs embedding this one
-  // (with the composer's picture, if any, beside it).
+  // (with the composer's picture or video, if any, beside it).
   async function remoteQuote(login, post, composed) {
     const found = await remotePost(login, post);
     if (found.embeddingDisabled) throw new Error("Its author doesn't let it be quoted.");

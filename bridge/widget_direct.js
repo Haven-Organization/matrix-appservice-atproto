@@ -266,6 +266,31 @@
   // picture it takes.
   const POST_GRAPHEMES = 300;
   const IMAGE_BYTES = 1000000;
+  // Bluesky's video service: it takes an MP4 of up to 300 MB, makes it
+  // playable and puts it on the account's PDS with a token the account
+  // gives it (valid for 30 minutes, as Bluesky's own app asks for). Its
+  // progress is asked for every 1.5 seconds, for 10 minutes at most.
+  const VIDEO_SERVICE = "https://video.bsky.app";
+  const VIDEO_SERVICE_DID = "did:web:video.bsky.app";
+  const VIDEO_BYTES = 300000000;
+  const VIDEO_TOKEN_SECONDS = 30 * 60;
+  const VIDEO_POLL_MS = 1500;
+  const VIDEO_WAIT_MS = 10 * 60 * 1000;
+  // Why Bluesky couldn't make a video playable, by its own codes.
+  const VIDEO_FAILURES = {
+    video_too_long: "That video is too long for Bluesky.",
+    bad_aspect_ratio: "Bluesky doesn't take videos of that shape.",
+    unsupported_codec: "Bluesky can't play that video's format.",
+    encoded_video_too_large: "That video is too big for Bluesky once processed. Try a smaller one.",
+    encoding_failure: "Bluesky couldn't process that video.",
+    pds_upload_failure: "Bluesky couldn't put the video on your account's server. Try again.",
+    pds_upload_unsupported_blob_size: "Your account's server doesn't take videos this big. Try a smaller one.",
+  };
+  // Whether Bluesky takes this file as a video; throws why not.
+  function videoFits(file) {
+    if (file.type !== "video/mp4") throw new Error("Bluesky takes videos as MP4 only. Convert it to MP4 first, or send it through the bridge.");
+    if (file.size > VIDEO_BYTES) throw new Error("That video is too big for Bluesky: " + (VIDEO_BYTES / 1000000) + " MB at most.");
+  }
 
   // What the user's server said, in its words.
   class AccountRefused extends Error {
@@ -765,6 +790,73 @@
       const image = { alt: "", image: await this.upload(login, fitted.blob) };
       if (fitted.width && fitted.height) image.aspectRatio = { width: fitted.width, height: fitted.height };
       return { $type: "app.bsky.embed.images", images: [image] };
+    },
+    // A token from the account's PDS for another service to call one
+    // method as the account.
+    async serviceToken(login, aud, lxm, seconds) {
+      const params = { aud: aud, lxm: lxm };
+      if (seconds) params.exp = String(Math.floor(Date.now() / 1000) + seconds);
+      const data = await this.call(login, "com.atproto.server.getServiceAuth", { params: params });
+      if (typeof data.token !== "string" || !data.token) throw new Error("Your account's server didn't let this widget send a video.");
+      return data.token;
+    },
+    // A call to Bluesky's video service, with a service token as a plain
+    // Bearer token (no DPoP: it isn't the PDS).
+    async videoService(method, params, opts) {
+      opts = opts || {};
+      const headers = Object.assign({}, opts.headers);
+      if (opts.token) headers.Authorization = "Bearer " + opts.token;
+      return askUrl(VIDEO_SERVICE + "/xrpc/" + method + (params ? "?" + new URLSearchParams(params) : ""), {
+        method: opts.body === undefined ? "GET" : "POST", headers: headers, body: opts.body, timeout: opts.timeout,
+      });
+    },
+    // A video (an MP4 File), as a video embed, made playable by Bluesky's
+    // video service; size: {width, height} or null; alt: its description.
+    async video(login, file, size, alt) {
+      videoFits(file);
+      const current = blueskyLogins.get(login.did);
+      if (!current) throw new Error("Sign in to your Bluesky account again.");
+      // Whether Bluesky takes a video from the account now, in its words.
+      const limitsToken = await this.serviceToken(login, VIDEO_SERVICE_DID, "app.bsky.video.getUploadLimits");
+      const limits = await answerOf(await this.videoService("app.bsky.video.getUploadLimits", null, { token: limitsToken }), VIDEO_SERVICE);
+      if (limits.canUpload !== true) throw new Error(str(limits.message) || "Bluesky isn't taking videos from @" + current.handle + " right now. Try again later.");
+      if (typeof limits.remainingDailyBytes === "number" && file.size > limits.remainingDailyBytes) {
+        throw new Error("That video is more than @" + current.handle + " can still upload to Bluesky today.");
+      }
+      // The video service puts the result on the PDS as the account.
+      const token = await this.serviceToken(login, "did:web:" + new URL(current.pds).hostname, "com.atproto.repo.uploadBlob", VIDEO_TOKEN_SECONDS);
+      const name = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("") + ".mp4";
+      const res = await this.videoService("app.bsky.video.uploadVideo", { did: login.did, name: name }, {
+        token: token, headers: { "Content-Type": "video/mp4" }, body: file, timeout: VIDEO_WAIT_MS,
+      });
+      let data = {};
+      try { data = obj(await res.json()); } catch (e) {}
+      // Its job's status, bare or wrapped. An error answer that still names
+      // a job (the same video, sent before) is followed all the same.
+      let job = isObject(data.jobStatus) ? data.jobStatus : data;
+      if (typeof job.jobId !== "string" || !job.jobId) {
+        const said = str(data.message) || str(data.error);
+        throw new AccountRefused(hostName(VIDEO_SERVICE) + (said ? ": " + said : " answered " + res.status + "."), res.status, str(data.error));
+      }
+      const jobId = job.jobId, until = Date.now() + VIDEO_WAIT_MS;
+      let asked = false, lastError = null;
+      while (!(job.state === "JOB_STATE_COMPLETED" && isObject(job.blob))) {
+        if (job.state === "JOB_STATE_FAILED") {
+          throw new Error(VIDEO_FAILURES[str(job.error)] || VIDEO_FAILURES[str(job.failureCode)] || str(job.message) || "Bluesky couldn't process that video.");
+        }
+        if (job.state === "JOB_STATE_COMPLETED" && asked) throw new Error("Bluesky didn't take the video.");
+        if (Date.now() > until) throw lastError || new Error("Bluesky is taking too long with that video. Try again later.");
+        await new Promise((resolve) => setTimeout(resolve, VIDEO_POLL_MS));
+        // A failed check is asked again, until the time is up.
+        try {
+          const status = await answerOf(await this.videoService("app.bsky.video.getJobStatus", { jobId: jobId }), VIDEO_SERVICE);
+          if (isObject(status.jobStatus)) { job = status.jobStatus; asked = true; }
+        } catch (e) { lastError = e; }
+      }
+      const embed = { $type: "app.bsky.embed.video", video: job.blob };
+      if (alt) embed.alt = alt;
+      if (size && size.width > 0 && size.height > 0) embed.aspectRatio = { width: Math.round(size.width), height: Math.round(size.height) };
+      return embed;
     },
     // A post of the account's: words, with their links, mentions (each
     // looked up, and left plain if it can't be) and tags; extra: {reply,
