@@ -501,6 +501,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           if (!data.created) { error.show((data.messages || []).join(" ") || "It wasn't created."); return; }
           toast("Identity created.", true);
           createIdentityView = false;
+          steps.closing();
           return loadContext();
         })
         .catch((e) => error.show(e.message))
@@ -541,6 +542,12 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function render() {
+    steps.leaving();
+    drawPage();
+    steps.arrived();
+  }
+
+  function drawPage() {
     renderSidebar();
     const app = document.getElementById("app");
     app.innerHTML = "";
@@ -656,6 +663,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (homeState) homeState.posts.forEach((p) => { p.mine = undefined; });
     // Following is whom the acting account follows.
     if (homeState && homeState.feed === "following") homeState = null;
+    steps.forgetFeeds();
   }
   // {did, handle, pds}: the user's own account, acting through its PDS;
   // null for the bridge (or nobody).
@@ -1685,16 +1693,19 @@ PAGE = Page(build_page(r"""<!doctype html>
     });
   }
 
+  function newHomeState(feed) {
+    return { feed: feed, cursor: "", posts: [], loading: false, done: false, failed: null, needsProfile: false, scrollY: 0 };
+  }
+
   function renderHomeTimeline(app) {
-    const newState = (feed) => ({ feed: feed, cursor: "", posts: [], loading: false, done: false, failed: null, needsProfile: false, scrollY: 0 });
-    if (!homeState) homeState = newState(loadFeedChoice());
+    if (!homeState) homeState = newHomeState(loadFeedChoice());
     const state = homeState;
 
     const search = searchField("Search accounts and posts, or paste a bsky.app link", () => runSearch());
     const searchInput = search.input;
     const searchResults = el("div");
     function switchToFeed(f) {
-      homeState = newState(f); // a page of the old feed still loading goes nowhere
+      homeState = newHomeState(f); // a page of the old feed still loading goes nowhere
       saveFeedChoice(f);
       render();
     }
@@ -1827,7 +1838,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
 
     if (window.__homeScrollHandler) window.removeEventListener("scroll", window.__homeScrollHandler);
-    window.__homeScrollHandler = () => { state.scrollY = window.scrollY; };
+    window.__homeScrollHandler = () => { if (!mobileMenuOpen) state.scrollY = window.scrollY; }; // the phone menu hides the page
     window.addEventListener("scroll", window.__homeScrollHandler);
 
     if (window.__timelineObserver) window.__timelineObserver.disconnect();
@@ -2818,6 +2829,31 @@ PAGE = Page(build_page(r"""<!doctype html>
     else render();
   }
 
+  // -- the client's Back (shared: ui.js steps) ------------------------------------
+
+  function stepNow() {
+    return {
+      tab: currentTab,
+      sub: currentTab === "settings" ? settingsSubTab : currentTab === "admin" ? adminSubTab : undefined,
+      feed: currentTab === "home" && homeState ? homeState.feed : null,
+      view: createIdentityView ? { name: "new-identity", data: createIdentityView } : profileView ? { name: "account", data: profileView } : threadView ? { name: "thread", data: threadView } : null,
+    };
+  }
+  function showStep(step) {
+    const open = (name) => (step.view && step.view.name === name ? step.view.data : null);
+    currentTab = step.tab;
+    if (step.tab === "settings") settingsSubTab = step.sub || "general";
+    if (step.tab === "admin") adminSubTab = step.sub || "access";
+    createIdentityView = open("new-identity");
+    profileView = open("account");
+    threadView = open("thread");
+    mobileMenuOpen = false;
+    if (step.tab === "home" && step.live) homeState = step.live;
+    else if (step.tab === "home" && step.feed && !(homeState && homeState.feed === step.feed)) homeState = newHomeState(step.feed);
+    if (step.tab === "home" && step.feed) saveFeedChoice(step.feed);
+    render();
+  }
+
   let startGeneration = 0;
   let connectError = "";
   let connecting = null;
@@ -2852,6 +2888,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const myGeneration = ++startGeneration;
     sessionId = null;
     homeState = null;
+    steps.forgetFeeds();
     connecting = null;
     connectError = "";
     signIn = {};
@@ -2899,6 +2936,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   initSidebar("bluesky-bridge-sidebar-width", collapsedBefore);
   initFloatingButtons(() => { mobileMenuOpen = true; render(); });
 
+  steps.begin({ now: stepNow, live: () => (currentTab === "home" ? homeState : null), show: showStep });
   start();
 })();
 </script>
