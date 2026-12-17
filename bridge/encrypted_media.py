@@ -425,7 +425,7 @@ async def _confirmed(
             return
         info = content.get("info") if isinstance(content.get("info"), dict) else {}
         mime = str(info.get("mimetype") or "application/octet-stream")
-        filename = str(content.get("body") or "file")
+        filename = str(content.get("filename") or content.get("body") or "file")
         try:
             plain = await synapse.upload_media(decrypted, mime, filename, as_user_id=bot_mxid(app.state.config))
         except SynapseError:
