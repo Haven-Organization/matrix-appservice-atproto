@@ -398,9 +398,14 @@
   function sha256(text) { return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)); }
 
   // Keys are kept in IndexedDB, which can keep them unreadable. Where the
-  // browser keeps nothing, they last as long as the page.
+  // browser keeps nothing, they last as long as the page. An app the page
+  // runs inside of keeps them itself (page/loader.js).
   const heldKeys = {};
-  const keyStore = {
+  const keyStore = window.__widgetKeys ? {
+    get(id) { return window.__widgetKeys.get(id); },
+    put(id, keys) { return window.__widgetKeys.put(id, keys); },
+    drop(id) { delete heldKeys[id]; return window.__widgetKeys.drop(id); },
+  } : {
     db: null,
     open() {
       if (!this.db) {

@@ -7,7 +7,10 @@
 // network answer: "user", "config" (config.json, null for none), "manifest"
 // (an object, "timeout" or "fail"), "flagged" (sessionStorage already says
 // to use the bundled page), "noStorage", "loading" (the page isn't parsed
-// yet), and for scripts and stylesheets by URL: "fail" (error event),
+// yet), "protocol" (the page's), "sameOriginParent", "sealed" (a frame
+// without an origin, with its parameters after "#") and "host" (the app
+// around one: its "origin", what it answers in "start", null for nothing,
+// which it gives on the port it was sent), and for scripts and stylesheets by URL: "fail" (error event),
 // "hang" (never answers) and "noBoot" (loads but never starts). Timers run
 // on a fake clock, so timeouts take no real time.
 "use strict";
@@ -30,7 +33,8 @@ function setTimeoutFake(fn, ms) {
 function clearTimeoutFake(id) { timers = timers.filter((t) => t.id !== id); }
 const later = (fn) => setImmediate(fn);
 
-const storage = new Map(scenario.flagged ? [["widget-bundled-only https://bridge.example.org", "1"]] : []);
+const storage = new Map((scenario.flagged ? [["widget-bundled-only https://bridge.example.org", "1"]] : [])
+  .concat(Object.entries(scenario.storage || {})));
 const sessionStorage = {
   getItem(key) { if (scenario.noStorage) throw new Error("denied"); return storage.has(key) ? storage.get(key) : null; },
   setItem(key, value) { if (scenario.noStorage) throw new Error("denied"); storage.set(key, String(value)); },
@@ -88,10 +92,43 @@ function fetchFake(url, options) {
   return Promise.resolve(response(404, null));
 }
 
+const query = "user=" + encodeURIComponent(scenario.user || "");
+const host = scenario.host || {};
+const posted = [];
+const messages = [];
+let forgets = false;
+const parent = {
+  get document() { if (scenario.sameOriginParent) return {}; throw new Error("denied"); },
+  postMessage(data, to, ports) {
+    posted.push(Object.assign({}, data, { to }));
+    if (!host.start) return;
+    later(() => ports[0].other.onmessage({ data: Object.assign({ type: "haven.widget.start" }, host.start) }));
+  },
+};
+function setIntervalFake(fn, ms) {
+  const id = nextTimer++;
+  const again = () => { timers.push({ id, at: now + ms, fn: () => { again(); fn(); } }); };
+  again();
+  return id;
+}
+class MessageChannelFake {
+  constructor() {
+    this.port1 = { close() {}, postMessage(data) { posted.push(Object.assign({}, data, { to: "port" })); } };
+    this.port2 = { other: this.port1 };
+  }
+}
 const context = {
-  document, sessionStorage, fetch: fetchFake, URL, URLSearchParams, Promise, AbortController,
+  MessageChannel: MessageChannelFake, crypto: { randomUUID: () => "p1" },
+  document, sessionStorage, parent, Event: class { constructor(type) { this.type = type; } },
+  origin: scenario.sealed ? "null" : "https://widget.example.org",
+  addEventListener(name, fn) { if (name === "message") messages.push(fn); },
+  removeEventListener(name, fn) { if (messages.includes(fn)) messages.splice(messages.indexOf(fn), 1); },
+  dispatchEvent(e) { if (e.type === "widget-forgets") forgets = true; },
+  setInterval: setIntervalFake, clearInterval: clearTimeoutFake,
+   fetch: fetchFake, URL, URLSearchParams, Promise, AbortController,
   setTimeout: setTimeoutFake, clearTimeout: clearTimeoutFake,
-  location: { search: "?user=" + encodeURIComponent(scenario.user || ""), reload() { log.reloaded = true; log.reloadedAt = now; } },
+  location: { protocol: scenario.protocol || "https:", search: scenario.sealed ? "" : "?" + query,
+    hash: scenario.sealed ? "#" + query + "&key=k1&host=" + encodeURIComponent(host.origin || "") : "", reload() { log.reloaded = true; log.reloadedAt = now; } },
 };
 context.window = context;
 vm.createContext(context);
@@ -107,14 +144,18 @@ function settle() { return new Promise((resolve) => { let n = 20; const step = (
     (listeners.DOMContentLoaded || []).forEach((fn) => fn());
     await settle();
   }
-  for (let i = 0; i < 50 && timers.length && !log.reloaded; i++) {
+  for (let i = 0; i < 80 && timers.length && !log.reloaded; i++) {
     timers.sort((a, b) => a.at - b.at);
     const timer = timers.shift();
     now = timer.at;
     timer.fn();
     await settle();
   }
+  // As the page would use it, once started.
+  const local = scenario.sealed ? Object.fromEntries([...Array(context.localStorage.length)].map((_, i) => context.localStorage.key(i)).map((k) => [k, context.localStorage.getItem(k)])) : null;
+  if (scenario.sealed) { context.localStorage.setItem("b", "2"); context.localStorage.removeItem("b"); context.localStorage.removeItem("none"); }
   process.stdout.write(JSON.stringify({
+    local, posted, forgets, text: document.body.textContent || "",
     styles: log.styles.map((s) => ({ href: s.href, removed: s.removed })),
     scripts: log.scripts.map((s) => s.src),
     fetches: log.fetches,

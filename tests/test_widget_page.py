@@ -82,7 +82,7 @@ def test_a_bundled_copy_names_only_its_own_files(tmp_path) -> None:
     assert 'http-equiv="Content-Security-Policy"' in index and "/widget/" not in index
     script = next(f for f in (tmp_path / "page").glob("*.js") if f.name != "loader.js").read_text()
     assert "const BUNDLED = true;" in script and "set by export_bundle" not in script
-    styles = next((tmp_path / "page").glob("*.css")).read_text()
+    styles = next((tmp_path / "page").glob("[0-9a-f]*.css")).read_text()
     fonts = re.findall(r'url\("\.\./(font/[^"]+)"\)', styles)
     assert fonts and "/widget/font/" not in styles and all((tmp_path / f).is_file() for f in fonts)
     assert (tmp_path / "hls.js").is_file() and (tmp_path / "config.example.json").is_file()
@@ -188,12 +188,12 @@ def test_a_bundled_copy_starts_through_its_loader(tmp_path) -> None:
     assert not re.search(r'(?:src|href)="page/[0-9a-f]+', index)
     loader = (tmp_path / "page" / "loader.js").read_text()
     [js] = [f.name for f in (tmp_path / "page").glob("*.js") if f.name != "loader.js"]
-    [css] = [f.name for f in (tmp_path / "page").glob("*.css")]
+    [css] = [f.name for f in (tmp_path / "page").glob("[0-9a-f]*.css")]
     assert f'const BUNDLED_JS = "page/{js}";' in loader and f'const BUNDLED_CSS = "page/{css}";' in loader
     assert "const LIVE_ORIGINS = [];" in loader and "/*" not in loader.replace("/*UI_", "")
     policy = _policy(index)
     assert policy["script-src"][0] == "'self'" and len(policy["script-src"]) == 2
-    assert policy["style-src"] == ["'self'", "'unsafe-inline'"] and policy["font-src"] == ["'self'"]
+    assert policy["style-src"] == ["'self'", "'unsafe-inline'"] and policy["font-src"] == ["'self'", "data:"]
     assert policy["connect-src"] == ["*"]
     assert "live" not in json.loads((tmp_path / "config.example.json").read_text())
     assert "none were" in (tmp_path / "README.txt").read_text()
@@ -271,13 +271,15 @@ def run_loader(tmp_path_factory):
     assert main([str(out), "--live", "https://bridge.example.org"]) == 0
     harness = Path(__file__).parent / "widget_loader_harness.js"
     js = next(f.name for f in (out / "page").glob("*.js") if f.name != "loader.js")
-    css = next(f.name for f in (out / "page").glob("*.css"))
+    css = next(f.name for f in (out / "page").glob("[0-9a-f]*.css"))
+    sealed = next(f.name for f in (out / "page").glob("sealed-*.css"))
 
     def run(**scenario):
         done = subprocess.run([node, str(harness), str(out / "page" / "loader.js"), json.dumps(scenario)],
                               capture_output=True, text=True, timeout=30, check=True)
         result = json.loads(done.stdout)
         result["bundled"] = result["scripts"] == [f"page/{js}"] and [s["href"] for s in result["styles"]][-1] == f"page/{css}"
+        result["sealed"] = result["scripts"] == [f"page/{js}"] and [s["href"] for s in result["styles"]] == [f"page/{sealed}"]
         result["live"] = result["scripts"] == [_LIVE_JS] and result["styles"] == [{"href": _LIVE_CSS, "removed": False}]
         return result
 
@@ -340,3 +342,38 @@ def test_the_loader_reloads_once_when_the_bridges_page_never_starts(run_loader) 
     assert broken["reloaded"] and broken["reloadedAt"] == 0 and broken["storage"] == flag
     again = run_loader(user="@a:example.org", config=_LIVE, manifest=_MANIFEST, flagged=True)
     assert again["bundled"] and not again["reloaded"] and again["fetches"] == ["config.json"]
+
+
+_HOST = {"origin": "https://app.example.org", "start": {"config": {}, "local": {"a": "1"}, "session": {}, "keys": {}}}
+
+
+def test_a_sealed_copy_is_started_by_the_app_around_it(run_loader) -> None:
+    result = run_loader(user="@a:example.org", sealed=True, host=_HOST)
+    assert result["sealed"] and not result["reloaded"] and result["fetches"] == []
+    assert result["posted"][0] == {"type": "haven.widget.ready", "key": "k1", "page": "p1", "to": "https://app.example.org"}
+    assert result["local"] == {"a": "1"}
+    # What the page keeps goes to the app, and nowhere else.
+    assert [p for p in result["posted"] if p["type"] != "haven.widget.ready"] == [
+        {"type": "haven.widget.store", "area": "local", "name": "b", "value": "2", "to": "port"},
+        {"type": "haven.widget.store", "area": "local", "name": "b", "value": None, "to": "port"},
+    ]
+
+
+def test_a_sealed_copy_starts_without_an_answer(run_loader) -> None:
+    result = run_loader(user="@a:example.org", sealed=True, host={**_HOST, "start": None})
+    assert result["sealed"] and result["local"] == {} and result["forgets"]
+    assert len(result["posted"]) > 10 and all(p["type"] == "haven.widget.ready" for p in result["posted"])
+
+
+def test_a_sealed_copy_runs_only_a_bridges_page_that_can(run_loader) -> None:
+    host = {**_HOST, "start": {**_HOST["start"], "config": _LIVE}}
+    assert run_loader(user="@a:example.org", sealed=True, host=host, manifest={**_MANIFEST, "in_app": True})["live"]
+    assert run_loader(user="@a:example.org", sealed=True, host=host, manifest=_MANIFEST)["sealed"]
+
+
+def test_a_copy_on_the_apps_own_origin_runs_only_sealed(run_loader) -> None:
+    for scenario in ({"config": {"sealed_only": True}}, {"config": None, "sameOriginParent": True}):
+        result = run_loader(user="@a:example.org", **scenario)
+        assert result["scripts"] == [] and result["visible"] and "app it belongs to" in result["text"], scenario
+    # An app's scheme of its own is another origin already.
+    assert run_loader(user="@a:example.org", config={"sealed_only": True}, protocol="haven-widget:")["bundled"]
