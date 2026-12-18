@@ -1458,16 +1458,10 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (post.mine === undefined && inMatrixOnly()) post.mine = { like: null, repost: matrixRepostOf(post.uri), reactions: [] };
     const counts = post.counts || { replies: 0, reposts: 0, likes: 0 };
     const mine = post.mine || {};
-    // The reaction picker only where a reaction can land: the post's room in
-    // Matrix (Bluesky itself has only likes).
-    const picker = actingViaBridge() && mine.member ? () => ({
-      packs: myPacks(),
-      chosen: new Set((mine.reactions || []).map((r) => r.key).concat(mine.like ? [LIKE_KEY] : [])),
-      onPick: (choice) => react(post, null, onChange, choice.key, choice.shortcode),
-    }) : null;
+    // No React button: Bluesky has only likes.
     return postButtons({
       replies: counts.replies, reposts: counts.reposts, likes: counts.likes,
-      liked: !!mine.like, reposted: !!mine.repost, picker: picker,
+      liked: !!mine.like, reposted: !!mine.repost,
       onReply: () => openReply(post, onChange),
       onRepost: (btn) => repost(post, btn, onChange),
       onQuote: () => openQuote(post, onChange),
@@ -1517,10 +1511,12 @@ PAGE = Page(build_page(r"""<!doctype html>
         type: m.type, url: m.url, full: m.full_url, description: m.description, poster: m.poster, aspect: m.aspect,
         start: m.type === "video" ? (video, fail) => playStream(video, m.url, fail) : null,
       })),
-      actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange), post.already_imported && !outsider && !bridge.absent
+      actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange)]),
+      // Import, or Open in Matrix once it's there: by the time.
+      topActions: [post.already_imported && !outsider && !bridge.absent
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
-          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange)) : null]),
+          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange)) : null],
     }, old);
   }
 
