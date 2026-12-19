@@ -137,6 +137,7 @@ class SynapseClient:
         as_user_id: str | None = None,
         room_id: str | None = None,
         token_of: str | None = None,
+        timeout: float | None = None,
     ) -> Any:
         """``room_id``: the room the request is about, if any (see
         ``acting_user``). ``token_of``: authenticate with that user's
@@ -147,7 +148,10 @@ class SynapseClient:
         request_params = dict(params or {})
         if as_user_id:
             request_params["user_id"] = as_user_id
-        response = await self._client.request(method, path, headers=headers, params=request_params, json=json_body)
+        response = await self._client.request(
+            method, path, headers=headers, params=request_params, json=json_body,
+            timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
+        )
         if response.status_code >= 400:
             try:
                 body = response.json()
@@ -302,8 +306,12 @@ class SynapseClient:
             "POST", f"/_matrix/client/v3/rooms/{room_id}/invite", json_body=body, as_user_id=as_user_id, room_id=room_id
         )
 
-    async def join_room(self, room_id: str, *, as_user_id: str) -> None:
-        await self._request("POST", f"/_matrix/client/v3/join/{room_id}", as_user_id=as_user_id, room_id=room_id)
+    async def join_room(self, room_id: str, *, as_user_id: str, timeout: float | None = None) -> None:
+        """``timeout``: seconds to wait, in place of the client's default (a
+        big space can take the homeserver longer)."""
+        await self._request(
+            "POST", f"/_matrix/client/v3/join/{room_id}", as_user_id=as_user_id, room_id=room_id, timeout=timeout
+        )
 
     async def leave_room(self, room_id: str, *, as_user_id: str) -> None:
         await self._request("POST", f"/_matrix/client/v3/rooms/{room_id}/leave", as_user_id=as_user_id, room_id=room_id)

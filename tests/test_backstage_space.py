@@ -38,6 +38,8 @@ class FakeSynapse:
         self.created: list[dict] = []
         self.invites_sent: list[tuple[str, str]] = []
         self.state_writes: list[tuple[str, dict]] = []
+        self.slow_rooms: set[str] = set()
+        self.join_timeouts: list[tuple[str, float | None]] = []
         self._ids = itertools.count(1)
 
     def add_room(self, join_rule: str, *, allow: list[dict] | None = None, members=(BOT,)) -> str:
@@ -71,7 +73,12 @@ class FakeSynapse:
         self.rooms[room_id]["invited"].add(user_id)
         self.invites_sent.append((room_id, user_id))
 
-    async def join_room(self, room_id, *, as_user_id):
+    async def join_room(self, room_id, *, as_user_id, timeout=None):
+        self.join_timeouts.append((room_id, timeout))
+        if room_id in self.slow_rooms:
+            import httpx
+
+            raise httpx.ReadTimeout("slow")
         room = self.rooms[room_id]
         rules = room["join_rules"]
         allowed = (
@@ -298,3 +305,21 @@ def test_an_upgrade_keeps_a_leftover_allow_list() -> None:
     assert run(backstage_space.maybe_upgrade_join_rule(app, room)) is True
     rules = synapse.rooms[room]["join_rules"]
     assert rules["join_rule"] == "knock_restricted" and rules["allow"][0] == other and len(rules["allow"]) == 2
+
+
+def test_a_slow_space_join_falls_back_to_an_invite() -> None:
+    """Joining a big space can outlast an ordinary request's timeout: it is
+    given longer, and if it still times out the ghost is invited instead of
+    the timeout escaping. A slow room join is logged, not raised."""
+    synapse = FakeSynapse()
+    app = _app(synapse)
+    space = run(backstage_space.ensure_backstage_space(app))
+    synapse.slow_rooms.add(space)
+    assert run(backstage_space.join_ghost_to_backstage_space(app, GHOST)) is False
+    assert (space, backstage_space.SPACE_JOIN_TIMEOUT) in synapse.join_timeouts
+    room = synapse.add_room("knock")
+    assert run(_ensure_ghost_in_room(app, GHOST, room)) is True
+    assert (room, GHOST) in synapse.invites_sent
+    slow = synapse.add_room("knock")
+    synapse.slow_rooms.add(slow)
+    assert run(_ensure_ghost_in_room(app, OTHER_GHOST, slow)) is False

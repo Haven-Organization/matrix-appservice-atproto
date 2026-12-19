@@ -77,7 +77,7 @@ class FakeSynapse:
         self.put(room_id, event_type, content, state_key=state_key, sender=as_user_id)
         self.sent.append((room_id, event_type, content))
 
-    async def join_room(self, room_id, *, as_user_id):
+    async def join_room(self, room_id, *, as_user_id, timeout=None):
         self.joined.append(room_id)
         self.put(room_id, "m.room.member", {"membership": "join"}, state_key=as_user_id, sender=as_user_id)
 

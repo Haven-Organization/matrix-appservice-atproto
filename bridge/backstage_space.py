@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import httpx
 from fastapi import FastAPI
 
 from bridge.domain_bots import domain_bots
@@ -109,6 +110,14 @@ async def close_backstage_space(app: FastAPI, space_room_id: str, join_rule: str
     )
 
 
+# Joining the backstage space: once per ghost, and with thousands of
+# members the homeserver can take longer than an ordinary request's
+# timeout. A timeout only means invites instead of plain joins for that
+# ghost, never a failure of what it was being made for (as in
+# matrix-appservice-activitypub).
+SPACE_JOIN_TIMEOUT = 60.0
+
+
 async def join_ghost_to_backstage_space(app: FastAPI, ghost: str) -> bool:
     """Make ``ghost`` (or an additional domain's bot) a member of the backstage space (the bot invites, the
     ghost joins; paid once per ghost rather than once per room). Safe to
@@ -121,14 +130,17 @@ async def join_ghost_to_backstage_space(app: FastAPI, ghost: str) -> bool:
         return False
     synapse = app.state.synapse
     try:
-        await synapse.join_room(space_room_id, as_user_id=ghost)
+        await synapse.join_room(space_room_id, as_user_id=ghost, timeout=SPACE_JOIN_TIMEOUT)
         return True
     except SynapseError:
         pass  # not invited yet
+    except httpx.HTTPError:
+        logger.warning("Could not add %s to the backstage space", ghost, exc_info=True)
+        return False
     try:
         await synapse.invite_user(space_room_id, ghost, as_user_id=_bot(app))
-        await synapse.join_room(space_room_id, as_user_id=ghost)
-    except SynapseError:
+        await synapse.join_room(space_room_id, as_user_id=ghost, timeout=SPACE_JOIN_TIMEOUT)
+    except (SynapseError, httpx.HTTPError):
         logger.warning("Could not add %s to the backstage space", ghost, exc_info=True)
         return False
     return True

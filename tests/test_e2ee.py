@@ -390,7 +390,7 @@ def _invite_request(tmp_path, *, e2ee):
     sent: list[tuple[str, dict]] = []
 
     class Synapse:
-        async def join_room(self, room_id, *, as_user_id):
+        async def join_room(self, room_id, *, as_user_id, timeout=None):
             pass
 
         async def get_room_state(self, room_id, event_type, state_key="", *, as_user_id):

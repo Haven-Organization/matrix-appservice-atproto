@@ -44,6 +44,7 @@ from urllib.parse import quote as url_quote
 from datetime import datetime
 from typing import Any
 
+import httpx
 from fastapi import FastAPI
 
 from bridge.atproto.identity import _PUBLIC_APPVIEW, fetch_public, get_blob, get_record, post_url, resolve_did
@@ -258,7 +259,10 @@ async def _ensure_ghost_in_room(app: FastAPI, ghost: str, room_id: str) -> bool:
         await synapse.invite_user(room_id, ghost, as_user_id=_bot(app))
         await synapse.join_room(room_id, as_user_id=ghost)
         return True
-    except SynapseError:
+    except (SynapseError, httpx.HTTPError):
+        # A homeserver too slow to answer (a timeout) is logged like a
+        # refusal, not raised out of whatever the ghost was being brought
+        # in for.
         logger.info("Could not bring %s into %s", ghost, room_id, exc_info=True)
         return False
 
