@@ -48,7 +48,7 @@ edit (``bridge.msc4501_records``): the post says what the poster now
 wrote and keeps quoting or answering what it did (a quote that became a
 plain repost before quotes were told apart becomes the quote-post). An
 edited quote of a post on another network rebuilds its repost card
-(``repost_card_record_v5``). A plain repost is never edited.
+(``repost_card_record_v6``). A plain repost is never edited.
 
 Replies published via ``bridge.interactions`` (not Profile Room top-level
 posts) are deliberately NOT covered yet -- same incremental-scope pattern
@@ -79,7 +79,7 @@ from bridge.matrix_records import (
     post_source,
     post_text_v6,
     quoted_link_suffix_v6,
-    repost_card_record_v5,
+    repost_card_record_v6,
     repost_card_source,
     reply_header_link,
     rich_post_parts_v6,
@@ -296,16 +296,16 @@ async def _apply_card_edit(
     *, edit_event_id: str, target_event_id: str, force: bool,
 ) -> bool:
     """``_apply_edit`` for a repost card (``bridge.repost_cards``): the card
-    built again from the edited message (``repost_card_record_v5``), with
+    built again from the edited message (``repost_card_record_v6``), with
     the media and address it was made with."""
     room_id = synthetic["room_id"]
     source = _source(row)
     media = lexjson.from_json(source["media"]) if "media" in source else None
     link = source.get("link")
-    record = repost_card_record_v5(synthetic, media=media, link=link)
+    record = repost_card_record_v6(synthetic, media=media, link=link)
     if record is None:
         return False
-    new_source = repost_card_source(room_id, edit_event_id, media=media, link=link, v=5)
+    new_source = repost_card_source(room_id, edit_event_id, media=media, link=link, v=6)
     pds = request.app.state.pds
     interactions = None if force else await _interactions(request, [row])
     if interactions is None and not force or interactions:

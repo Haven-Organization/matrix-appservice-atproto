@@ -24,6 +24,7 @@ from bridge.matrix_records import (
     post_record_v6,
     repost_card_record_v4,
     repost_card_record_v5,
+    repost_card_record_v6,
 )
 from bridge.msc4501_records import NONE, classify
 from bridge.post_mirroring import REPOST_COLLECTION
@@ -284,7 +285,7 @@ def test_quote_of_another_network_leads_the_card_with_the_caption(rec):
     for facet in record["facets"]:
         index = facet["index"]
         assert record["text"].encode()[index["byteStart"]:index["byteEnd"]].decode() == facet["features"][0]["uri"]
-    assert json.loads(rec.records(quote)[0].source)["v"] == 5
+    assert json.loads(rec.records(quote)[0].source)["v"] == 6
 
 
 def test_quote_of_a_plain_matrix_post(rec):
@@ -301,6 +302,38 @@ def test_long_caption_and_original_fit_one_post():
     record = repost_card_record_v5({"content": content, "origin_server_ts": 0})
     assert len(record["text"]) <= 300 and record["text"].endswith(f"RT: {AP_LINK}")
     assert record["text"].startswith("word word")
+
+
+def test_v6_leaves_out_the_quoted_posts_own_link_to_what_it_quotes():
+    # A Nostr post that quotes another, as older Nostr bridge copies have it:
+    # its social.body ends with a "post" line linking to the post it quotes.
+    inner = "$inner"
+    nostr_post = {
+        "msgtype": "m.text",
+        "body": "my opinion\n\npost\n\n🔁 reposted Ann's post:\n> older",
+        "org.matrix.msc4501.social.body": "my opinion\n\npost",
+        "org.matrix.msc4501.social.formatted_body": (
+            f'my opinion<br><br><a href="https://matrix.to/#/!n:example.org/{inner}">post</a>'
+        ),
+        "org.matrix.msc4501.social.relates_to": {
+            "rel_type": "org.matrix.msc4501.social.repost", "room_id": "!n:example.org", "event_id": inner,
+        },
+    }
+    content = quote_content("!n:example.org", "$quoted", "my words", external_url=AP_LINK)
+    content[REL]["content"] = nostr_post
+    event = {"content": content, "origin_server_ts": 0}
+    assert "my opinion\n\npost" in repost_card_record_v5(event)["text"]
+    text = repost_card_record_v6(event)["text"]
+    assert text == f"my words\n\n🔁 reposted Bob's post:\n\nmy opinion\n\nRT: {AP_LINK}"
+    # A link to some other post stays.
+    nostr_post["org.matrix.msc4501.social.relates_to"]["event_id"] = "$elsewhere"
+    assert "my opinion\n\npost" in repost_card_record_v6(event)["text"]
+    # As a plain repost card's own text too.
+    plain = {"body": "🔁 reposted Bob's post:", SB: "", REL: {"rel_type": "org.matrix.msc4501.social.repost", "event_id": "$q",
+                                "displayname": "Bob", "content": dict(nostr_post)}}
+    plain[REL]["content"]["org.matrix.msc4501.social.relates_to"] = {"event_id": inner}
+    record = repost_card_record_v6({"content": plain, "origin_server_ts": 0}, link=AP_LINK)
+    assert record["text"] == f"🔁 reposted Bob's post:\n\nmy opinion\n\nRT: {AP_LINK}"
 
 
 # -- cross-posted replies --------------------------------------------------------------------
@@ -461,7 +494,7 @@ def test_editing_a_quote_of_another_network_updates_its_card(rec):
     assert second["text"] == f"second take\n\n🔁 reposted Bob's post:\n\n{ORIGINAL_TEXT}\n\nRT: {AP_LINK}"
     [row] = rec.records(quote)
     source = json.loads(row.source)
-    assert (source["kind"], source["v"]) == ("matrix_repost_card", 5)
+    assert (source["kind"], source["v"]) == ("matrix_repost_card", 6)
 
 
 def test_a_plain_repost_is_not_edited(rec):

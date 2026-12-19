@@ -61,6 +61,10 @@ leads with what its poster wrote, and the reposted text is the relation's
 inline copy's, never the quote's own ``social.body`` (which is the
 caption). Its ``media`` is the quote's own attachment if it has one. Kept:
 ``media`` and ``link``, as in v4.
+v6 is every new card (``repost_card_record_v6``): v5, but the reposted
+text leaves out a last line that is only its own link to the post it
+quotes in turn (older Nostr bridge copies kept that as a trailing "post"
+link, which the card's heading already covers). Kept: as in v5.
 
 Profiles: v1 is the original. v2 adds ``pinned``, the post pinned in the
 Profile Room (``{"event_id", "ref"}``, ``ref`` a strong reference to it);
@@ -106,6 +110,7 @@ _SOCIAL_RELATES_TO_FIELD = "org.matrix.msc4501.social.relates_to"
 _SOCIAL_REL_TYPE_REPOST = "org.matrix.msc4501.social.repost"
 _SOCIAL_REL_TYPE_REPLY = "org.matrix.msc4501.social.reply"
 _SOCIAL_BODY_FIELD = "org.matrix.msc4501.social.body"
+_SOCIAL_FORMATTED_BODY_FIELD = "org.matrix.msc4501.social.formatted_body"
 _MAX_LINK_LENGTH = 2000
 _MAX_CARD_TITLE_LENGTH = 64
 _MAX_CARD_DESCRIPTION_LENGTH = 300
@@ -719,6 +724,12 @@ def repost_card_record_v4(
     embedded if there is any, or else a link card to the original titled
     with its author. ``None`` if the event can't produce it (redacted, not
     a repost card, nothing to show: no media, text or address)."""
+    return _repost_card_v4(event, media=media, link=link, text_of=repost_card_text_v2)
+
+
+def _repost_card_v4(
+    event: dict[str, Any], *, media: dict[str, Any] | None, link: str | None, text_of: Any
+) -> dict[str, Any] | None:
     if is_redacted(event):
         return None
     content = event.get("content") or {}
@@ -726,7 +737,7 @@ def repost_card_record_v4(
     if relation is None:
         return None
     link = external_url(event) or link
-    said = repost_card_text_v2(content)
+    said = text_of(content)
     if media is None and link is None and not said:
         return None
     name = relation.get("displayname")
@@ -764,17 +775,32 @@ def repost_card_record_v5(
     is the relation's inline copy's (``quoted_post_text``), never the
     quote's own ``social.body``. ``media`` is then the quote's own
     attachment if it has one. Anything else is v4."""
+    return _repost_card_v5(event, media=media, link=link, quoted_of=quoted_post_text, text_of=repost_card_text_v2)
+
+
+def repost_card_record_v6(
+    event: dict[str, Any], *, media: dict[str, Any] | None = None, link: str | None = None
+) -> dict[str, Any] | None:
+    """v5, but the reposted text leaves out a last line that is only its
+    link to the post it quotes in turn (``quoted_post_text_v2``,
+    ``repost_card_text_v3``)."""
+    return _repost_card_v5(event, media=media, link=link, quoted_of=quoted_post_text_v2, text_of=repost_card_text_v3)
+
+
+def _repost_card_v5(
+    event: dict[str, Any], *, media: dict[str, Any] | None, link: str | None, quoted_of: Any, text_of: Any
+) -> dict[str, Any] | None:
     if is_redacted(event):
         return None
     content = event.get("content") or {}
     relation = repost_relation(content)
     record = classify(content)
     if relation is None or record.kind != QUOTE:
-        return repost_card_record_v4(event, media=media, link=link)
+        return _repost_card_v4(event, media=media, link=link, text_of=text_of)
     link = external_url(event) or link
     view = words_view(event) or {}
     caption, caption_links = rich_text(record.text, view.get("content") or {})
-    said = quoted_post_text(content)
+    said = quoted_of(content)
     if media is None and link is None and not said and not caption:
         return None
     name = relation.get("displayname")
@@ -836,6 +862,55 @@ def quoted_post_text(content: dict[str, Any]) -> str:
     if not isinstance(body, str) or not body.strip() or repost_relation(inline) is not None or is_bare_name(inline):
         return ""
     return body
+
+
+def quoted_post_text_v2(content: dict[str, Any]) -> str:
+    """``quoted_post_text``, without a last line that is only the quoted
+    post's own link to the post it quotes in turn (``_without_quoted_link``)."""
+    said = quoted_post_text(content)
+    relation = repost_relation(content) or {}
+    inline = relation.get("content") if isinstance(relation.get("content"), dict) else {}
+    if said and said == inline.get(_SOCIAL_BODY_FIELD):
+        return _without_quoted_link(said, inline)
+    return said
+
+
+def repost_card_text_v3(content: dict[str, Any]) -> str:
+    """``repost_card_text_v2``, without a last line that is only a link to
+    the post the reposted text quotes (``_without_quoted_link``)."""
+    said = repost_card_text_v2(content)
+    relation = repost_relation(content) or {}
+    inline = relation.get("content") if isinstance(relation.get("content"), dict) else {}
+    for holder in (content, inline):
+        if said and said == holder.get(_SOCIAL_BODY_FIELD):
+            return _without_quoted_link(said, holder)
+    return said
+
+
+_TRAILING_LINK_RE = re.compile(r'(?:\s|<br\s*/?>)*<a href="([^"]*)">([^<]*)</a>\s*$')
+
+
+def _without_quoted_link(text: str, holder: dict[str, Any]) -> str:
+    """``text`` (``holder``'s ``social.body``) without a last line that is
+    only a link to the post ``holder`` itself reposts or quotes, which the
+    card already shows: older Nostr bridge copies kept a quote's own
+    nostr: link as a trailing "post" link."""
+    relation = holder.get(_SOCIAL_RELATES_TO_FIELD)
+    target = relation.get("event_id") if isinstance(relation, dict) else None
+    formatted = holder.get(_SOCIAL_FORMATTED_BODY_FIELD)
+    if not isinstance(target, str) or not target or not isinstance(formatted, str):
+        return text
+    match = _TRAILING_LINK_RE.search(formatted)
+    if match is None or target not in html.unescape(match.group(1)):
+        return text
+    label = html.unescape(match.group(2))
+    stripped = text.rstrip()
+    if not label or not stripped.endswith(label):
+        return text
+    head = stripped[: -len(label)]
+    if head and not head.endswith("\n"):
+        return text
+    return head.rstrip()
 
 
 def _clip_keeping_lines(text: str, limit: int) -> str:
@@ -1122,15 +1197,16 @@ def register_matrix_sources(sources: RecordSources, synapse: SynapseClient, *, b
         )
 
     async def rebuild_repost_card(source: dict[str, Any]) -> Any:
-        if source.get("v") not in (1, 2, 3, 4, 5):
+        if source.get("v") not in (1, 2, 3, 4, 5, 6):
             raise ValueError(f"Unknown matrix_repost_card version {source.get('v')!r}")
         event = await fetch_event(source)
         if event is None:
             return None
-        if source["v"] in (2, 3, 4, 5):
+        if source["v"] in (2, 3, 4, 5, 6):
             media = lexjson.from_json(source["media"]) if "media" in source else None
             build = {
-                2: repost_card_record_v2, 3: repost_card_record_v3, 4: repost_card_record_v4, 5: repost_card_record_v5
+                2: repost_card_record_v2, 3: repost_card_record_v3, 4: repost_card_record_v4,
+                5: repost_card_record_v5, 6: repost_card_record_v6,
             }[source["v"]]
             return build(event, media=media, link=source.get("link"))
         thumb = lexjson.from_json(source["thumb"]) if "thumb" in source else None
