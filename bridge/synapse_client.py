@@ -94,6 +94,23 @@ class SynapseClient:
             return False
         return self.acting_user(as_user_id, room_id) == getattr(self.e2ee, "bot_mxid", None)
 
+    async def _previous_mentions(self, room_id: str, event_id: str, as_user_id: str) -> dict[str, Any] | None:
+        """The ``m.mentions`` of the version an edit of ``event_id``
+        replaces: the newest edit the server bundles with it, or else the
+        original. ``None`` when that can't be read (gone, encrypted, or
+        the homeserver didn't answer)."""
+        try:
+            event = await self.get_event(room_id, event_id, as_user_id=as_user_id)
+            if not isinstance(event, dict):
+                return None
+            latest = ((event.get("unsigned") or {}).get("m.relations") or {}).get("m.replace")
+            if isinstance(latest, dict) and "content" not in latest and isinstance(latest.get("event_id"), str):
+                # Older servers bundle only the edit's ID.
+                latest = await self.get_event(room_id, latest["event_id"], as_user_id=as_user_id)
+        except (SynapseError, httpx.HTTPError):
+            return None
+        return version_mentions(event, latest)
+
     async def _encrypt_for_bot(self, room_id: str, event_type: str, content: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """``bridge.e2ee``'s encrypt_if_needed; on failure the event goes out
         unencrypted, as it did before bot encryption existed."""
@@ -338,6 +355,16 @@ class SynapseClient:
         ``with_mentions_default``)."""
         if event_type == "m.room.message":
             content = with_mentions_default(content)
+        replaced = edited_event_id(content)
+        if replaced:
+            # m.new_content keeps everyone the new version mentions; the
+            # top level names only who it newly mentions (see
+            # newly_mentioned). If the version it replaces can't be read,
+            # nobody is notified rather than everyone again.
+            new_content = {"m.mentions": content.get("m.mentions") or {}, **content["m.new_content"]}
+            previous = await self._previous_mentions(room_id, replaced, as_user_id)
+            content = {**content, "m.new_content": new_content,
+                       "m.mentions": {} if previous is None else newly_mentioned(new_content["m.mentions"], previous)}
         if self._bot_encrypts(room_id, as_user_id):
             event_type, content = await self._encrypt_for_bot(room_id, event_type, content)
         result = await self._request(
@@ -590,3 +617,44 @@ def with_mentions_default(content: dict[str, Any]) -> dict[str, Any]:
     if isinstance(new_content, dict) and "m.mentions" not in new_content:
         content["m.new_content"] = {**new_content, "m.mentions": content["m.mentions"]}
     return content
+
+
+def edited_event_id(content: dict[str, Any]) -> str | None:
+    """The event an edit (``m.replace`` with ``m.new_content``) replaces."""
+    relates = content.get("m.relates_to")
+    if not isinstance(content.get("m.new_content"), dict) or not isinstance(relates, dict):
+        return None
+    if relates.get("rel_type") != "m.replace" or not isinstance(relates.get("event_id"), str):
+        return None
+    return relates["event_id"]
+
+
+def newly_mentioned(new: Any, previous: Any) -> dict[str, Any]:
+    """An edit's top-level ``m.mentions`` under intentional mentions: only
+    the users (and ``@room``) this version mentions that the version it
+    replaces didn't. Repeating the full list would make push rules
+    notify the people already mentioned all over again."""
+    new = new if isinstance(new, dict) else {}
+    previous = previous if isinstance(previous, dict) else {}
+    seen = previous.get("user_ids") if isinstance(previous.get("user_ids"), list) else []
+    users = new.get("user_ids") if isinstance(new.get("user_ids"), list) else []
+    out: dict[str, Any] = {}
+    fresh = [u for u in dict.fromkeys(users) if u not in seen]
+    if fresh:
+        out["user_ids"] = fresh
+    if new.get("room") is True and previous.get("room") is not True:
+        out["room"] = True
+    return out
+
+
+def version_mentions(original: Any, latest_edit: Any) -> dict[str, Any] | None:
+    """The ``m.mentions`` of an event's current version: its newest edit's
+    ``m.new_content`` if it has one, else its own content. ``None`` when
+    the version can't be read (an encrypted event, say)."""
+    if isinstance(latest_edit, dict):
+        new_content = (latest_edit.get("content") or {}).get("m.new_content")
+        return (new_content.get("m.mentions") or {}) if isinstance(new_content, dict) else None
+    if not isinstance(original, dict) or original.get("type") == "m.room.encrypted":
+        return None
+    content = original.get("content")
+    return (content.get("m.mentions") or {}) if isinstance(content, dict) else None
