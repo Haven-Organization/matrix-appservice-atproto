@@ -51,7 +51,7 @@ from bridge.matrix_records import (
 )
 from bridge.encrypted_media import encrypted_file, hold
 from bridge.media import VIDEO_MAX_BYTES, VIDEO_MIME_TYPE, animation_to_mp4, format_size, prepare_image
-from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
+from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE, is_chat_message
 from bridge.msc4501_records import REPLY, classify
 from bridge.pds import PdsError, Write
 from bridge.post_lookup import PostRef, find_linked_post, locate_post_by_event
@@ -397,6 +397,8 @@ async def maybe_publish_profile_post(request: Request, event: dict) -> bool:
         return True  # a command for another bot sharing the room
     if message_is_aside(content, request.app.state.config):
         return True  # "] ...": said in the room, not posted
+    if is_chat_message(content):
+        return True  # said in the Profile Room's chat, not posted
     if "m.relates_to" in content or "m.new_content" in content:
         # An edit must not post its "* new text" fallback as a new post.
         # (A reply to a post is handled before this, in

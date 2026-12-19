@@ -52,6 +52,7 @@ from bridge.msc4501 import (
     SOCIAL_FORMATTED_BODY_FIELD,
     SOCIAL_REL_TYPE_REPOST,
     SOCIAL_RELATES_TO_FIELD,
+    is_chat_message,
     social_relates_to,
 )
 from bridge.pds import PdsError, Write
@@ -374,6 +375,8 @@ async def maybe_publish_reply(request: Request, event: dict) -> bool:
         return True  # e.g. another bridge's command given as a reply to a post
     if message_is_aside(content, config):
         return True  # "] ...": a reply said in Matrix only
+    if is_chat_message(content):
+        return True  # marked as chat: said in Matrix only
     target = await locate_post_by_event(app, room_id, target_event, last_part=True)
     if target is None:
         return False

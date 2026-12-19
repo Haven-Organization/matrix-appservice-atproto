@@ -25,7 +25,8 @@ Most of the bridge needs no commands at all.
 - Messages from anyone else in the room (unless they reply to a post, which publishes a reply from *their* account) are not published, except from those you allow to post as your identity there ([`]posters`](COMMANDS.md#posters-addremove-userexampleorg)).
 - <a id="chatting-in-your-profile-room"></a>**Chatting in your Profile Room** with someone you've invited doesn't post anything when you either:
   - **reply to something that isn't a post**, such as their message or one of your asides, as a rich reply or in a thread. A reply to one of your posts is still published as a reply;
-  - **start the message with a command prefix and a space** (an aside): `] see you tomorrow`. Any of the other bots' prefixes (`appservice.other_command_prefixes`) work too, so `; ` and `[ ` keep the message off the other networks as well, if those bridges follow the same rule. The bot doesn't answer an aside, not even `] ` on its own.
+  - **start the message with a command prefix and a space** (an aside): `] see you tomorrow`. Any of the other bots' prefixes (`appservice.other_command_prefixes`) work too, so `; ` and `[ ` keep the message off the other networks as well, if those bridges follow the same rule. The bot doesn't answer an aside, not even `] ` on its own;
+  - **send it as chat** from an app that marks chat messages (`"software.haven.social.chat": true`, as Haven's Profile Room chat does). Such a message is never published, as a post or as a reply.
 
 **On any post, in any room**
 

@@ -117,3 +117,14 @@ def external_handle_value(config: Any, *, handle: str) -> dict:
     if config.appservice.bot_avatar_mxc:
         protocol["avatar_url"] = config.appservice.bot_avatar_mxc
     return {"handle": f"@{handle}", "protocol": protocol, "url": f"https://bsky.app/profile/{handle}"}
+
+
+# Haven's mark on a message sent in a Profile Room's chat: the sender
+# meant to talk there, not to post, so no bridge publishes it.
+HAVEN_CHAT_FIELD = "software.haven.social.chat"
+
+
+def is_chat_message(content: dict) -> bool:
+    """Whether a message is marked as chat (``HAVEN_CHAT_FIELD``), never a
+    post or a reply on another network."""
+    return isinstance(content, dict) and content.get(HAVEN_CHAT_FIELD) is True

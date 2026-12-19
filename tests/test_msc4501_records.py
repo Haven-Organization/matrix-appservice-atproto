@@ -288,6 +288,21 @@ def test_quote_of_another_network_leads_the_card_with_the_caption(rec):
     assert json.loads(rec.records(quote)[0].source)["v"] == 6
 
 
+def test_chat_is_never_posted(rec):
+    chat = "software.haven.social.chat"
+    rec.send("m.room.message", ALICE, rec.profile, {"msgtype": "m.text", "body": "just chatting", chat: True})
+    rec.send("m.room.message", ALICE, rec.profile, {"msgtype": "m.text", "body": "] an aside"})
+    # A reply in chat to a Bluesky post isn't answered on Bluesky either.
+    original = rec.bluesky_post("3chat")
+    rec.send("m.room.message", ALICE, BOB_ROOM, {
+        "msgtype": "m.text", "body": "a reply in chat", chat: True,
+        "m.relates_to": {"m.in_reply_to": {"event_id": original["event_id"]}},
+    })
+    assert rec.created() == []
+    rec.send("m.room.message", ALICE, rec.profile, {"msgtype": "m.text", "body": "a post", chat: False})
+    assert [r["text"] for r in rec.created()] == ["a post"]
+
+
 def test_quote_of_a_plain_matrix_post(rec):
     content = quote_content("!chat:example.org", "$unreadable", "a Matrix post")
     rec.send("m.room.message", ALICE, rec.profile, content)
