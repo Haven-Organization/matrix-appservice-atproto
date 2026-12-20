@@ -19,6 +19,8 @@ from bridge.post_counts import COUNTS_EVENT_TYPE
 
 URI = "at://did:plc:remote/app.bsky.feed.post/3abc"
 LOCAL_URI = "at://did:plc:local/app.bsky.feed.post/3def"
+PREFIX = "@at_"
+GHOST = "@at_remote.example:example.org"
 BOT = "@bluesky:example.org"
 
 
@@ -30,6 +32,9 @@ class FakeSynapse:
     def __init__(self) -> None:
         self.sent: list[dict] = []
         self.reactions: list[dict] = []
+        self.state: dict[tuple[str, str], dict] = {}
+        self.state_senders: list[tuple[str, str]] = []
+        self.creator = BOT
 
     async def get_relations(self, room_id, event_id, rel_type, *, as_user_id, limit=100):
         assert rel_type == "m.annotation"
@@ -38,6 +43,18 @@ class FakeSynapse:
     async def latest_relation(self, room_id, event_id, rel_type, event_type, *, as_user_id):
         mine = [e for e in self.sent if e["content"]["m.relates_to"]["event_id"] == event_id]
         return mine[-1] if mine else None
+
+    async def get_full_state(self, room_id, *, as_user_id):
+        return [
+            {"type": t, "state_key": "", "sender": self.creator if t == "m.room.create" else BOT, "content": dict(c)}
+            for (r, t), c in self.state.items()
+            if r == room_id
+        ]
+
+    async def send_state_event(self, room_id, event_type, content, *, as_user_id, state_key=""):
+        self.state[(room_id, event_type)] = content
+        self.state_senders.append((event_type, as_user_id))
+        return "$state"
 
     async def send_message_event(self, room_id, content, *, as_user_id, event_type="m.room.message", ts=None):
         assert event_type == COUNTS_EVENT_TYPE
@@ -306,3 +323,71 @@ def test_repost_records_arent_netted_when_cards_carry_no_relation(app):
     app.answers = [{"reposts": 3}]
     run(post_counts._refresh(app, URI, interaction=True))
     assert synapse.sent[-1]["content"]["reposts"] == 3
+
+
+def _senders_fake(fake_cls, bot_level):
+    fake = fake_cls()
+    fake.state[("!room", "m.room.create")] = {"room_version": "11"}
+    fake.state[("!room", "m.room.power_levels")] = {
+        "users": {BOT: bot_level, "@admin:example.org": 100},
+        "state_default": 50,
+        "events": {"m.room.power_levels": 100},
+    }
+    fake.state[("!room", post_counts.SENDERS_EVENT_TYPE)] = {"senders": ["@other_bridge:example.org"]}
+    return fake
+
+
+def test_senders_list_names_the_bot_and_locks_its_level():
+    post_counts._LISTED.clear()
+    fake = _senders_fake(FakeSynapse, 100)
+    assert run(post_counts.ensure_listed(fake, "!room", BOT, PREFIX))
+    senders = fake.state[("!room", post_counts.SENDERS_EVENT_TYPE)]["senders"]
+    assert senders == ["@other_bridge:example.org", BOT]
+    levels = fake.state[("!room", "m.room.power_levels")]
+    assert levels["events"][post_counts.SENDERS_EVENT_TYPE] == 100
+    assert levels["users"]["@admin:example.org"] == 100
+    # Checked once a while, not on every counts event.
+    writes = len(fake.state_senders)
+    assert run(post_counts.ensure_listed(fake, "!room", BOT, PREFIX))
+    assert len(fake.state_senders) == writes
+
+
+def test_senders_list_without_power_to_lock_it():
+    post_counts._LISTED.clear()
+    fake = _senders_fake(FakeSynapse, 50)
+    assert run(post_counts.ensure_listed(fake, "!room", BOT, PREFIX))
+    assert BOT in fake.state[("!room", post_counts.SENDERS_EVENT_TYPE)]["senders"]
+    assert post_counts.SENDERS_EVENT_TYPE not in fake.state[("!room", "m.room.power_levels")]["events"]
+
+
+def test_senders_list_already_naming_the_bot_is_left_alone():
+    post_counts._LISTED.clear()
+    fake = _senders_fake(FakeSynapse, 100)
+    fake.state[("!room", post_counts.SENDERS_EVENT_TYPE)] = {"senders": [BOT]}
+    fake.state[("!room", "m.room.power_levels")]["events"][post_counts.SENDERS_EVENT_TYPE] = 100
+    assert run(post_counts.ensure_listed(fake, "!room", BOT, PREFIX))
+    assert fake.state_senders == []
+
+
+def test_senders_list_in_a_ghosts_own_v12_room():
+    # The ghost created the room, so it outranks everyone without being
+    # in the users list, and the bot has no power there.
+    post_counts._LISTED.clear()
+    fake = FakeSynapse()
+    fake.creator = GHOST
+    fake.state[("!room", "m.room.create")] = {"room_version": "12"}
+    fake.state[("!room", "m.room.power_levels")] = {"users": {}, "state_default": 50, "events": {"m.room.power_levels": 100}}
+    assert run(post_counts.ensure_listed(fake, "!room", BOT, PREFIX))
+    assert fake.state[("!room", post_counts.SENDERS_EVENT_TYPE)]["senders"] == [BOT]
+    assert fake.state[("!room", "m.room.power_levels")]["events"][post_counts.SENDERS_EVENT_TYPE] == 100
+    assert {sender for _, sender in fake.state_senders} == {GHOST}
+
+
+def test_senders_list_not_written_by_someone_elses_creator():
+    post_counts._LISTED.clear()
+    fake = FakeSynapse()
+    fake.creator = "@someone:example.org"
+    fake.state[("!room", "m.room.create")] = {"room_version": "12"}
+    fake.state[("!room", "m.room.power_levels")] = {"users": {}, "state_default": 50}
+    assert not run(post_counts.ensure_listed(fake, "!room", BOT, PREFIX))
+    assert fake.state_senders == []
