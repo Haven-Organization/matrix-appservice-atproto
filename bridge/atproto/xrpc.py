@@ -274,10 +274,11 @@ async def sync_list_blobs(request: Request, did: str) -> dict:
     return {"cids": [blob.cid for blob in await request.app.state.repository.list_blobs(account.did)]}
 
 
-@router.get("/xrpc/com.atproto.sync.getBlob")
+@router.api_route("/xrpc/com.atproto.sync.getBlob", methods=["GET", "HEAD"])
 async def sync_get_blob(request: Request, did: str, cid: str) -> Response:
     """A blob's bytes, fetched from the Matrix media repository and checked
-    against the CID before being served."""
+    against the CID before being served. A ``Range`` request gets just
+    that part, so a large video can be fetched in pieces."""
     account = await _hosted_repo(request, did)
     blob = await request.app.state.repository.get_blob(account.did, cid)
     if blob is None:
@@ -288,7 +289,7 @@ async def sync_get_blob(request: Request, did: str, cid: str) -> Response:
         raise PdsError("UpstreamFailure", "Blob is temporarily unavailable", status=502) from exc
     if download is None or str(CID.for_raw(download.content)) != blob.cid:
         raise PdsError("BlobNotFound", "Blob not found")
-    return Response(download.content, media_type=blob.mime_type, headers=_UNTRUSTED_CONTENT_HEADERS)
+    return _ranged(request, download.content, blob.mime_type, dict(_UNTRUSTED_CONTENT_HEADERS))
 
 
 @router.get("/media/{server_name}/{media_id}")
@@ -311,17 +312,21 @@ async def get_published_media(request: Request, server_name: str, media_id: str)
         disposition = "attachment" + disposition[disposition.index(";") :] if ";" in disposition else "attachment"
     if disposition:
         headers["Content-Disposition"] = disposition
+    return _ranged(request, download.content, download.content_type, headers)
+
+
+def _ranged(request: Request, body: bytes, media_type: str, headers: dict[str, str]) -> Response:
+    """``body``, or the part of it a ``Range`` header asks for."""
     headers["Accept-Ranges"] = "bytes"
-    body = download.content
     span = _byte_range(request.headers.get("range"), len(body))
     if span is None:
-        return Response(body, media_type=download.content_type, headers=headers)
+        return Response(body, media_type=media_type, headers=headers)
     if span is False:
         headers["Content-Range"] = f"bytes */{len(body)}"
         return Response(status_code=416, headers=headers)
     start, end = span
     headers["Content-Range"] = f"bytes {start}-{end}/{len(body)}"
-    return Response(body[start : end + 1], status_code=206, media_type=download.content_type, headers=headers)
+    return Response(body[start : end + 1], status_code=206, media_type=media_type, headers=headers)
 
 
 def _byte_range(header: str | None, size: int) -> tuple[int, int] | None | Literal[False]:
