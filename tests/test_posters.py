@@ -152,20 +152,19 @@ def test_a_poster_posts_as_the_room_identity(posters_env):
     assert env.records(posted) == rows
 
 
-def test_a_poster_likes_and_replies_as_the_room_identity(posters_env):
+def test_a_poster_replies_as_the_room_identity_but_reacts_as_themselves(posters_env):
     env = posters_env
     room = env.profile
     env.say(ALICE, f"]posters add {BOB}", room=room)
     own = env.post(ALICE, room, "a post of alice's")
-    like = env.react(BOB, room, own, "\U0001F44D")
-    assert [(row.did, row.collection) for row in env.records(like)] == [(env.alice.did, "app.bsky.feed.like")]
     reply = env.post(BOB, room, "a reply", **{"m.relates_to": {"m.in_reply_to": {"event_id": own}}})
     rows = env.records(reply)
     assert [row.did for row in rows] == [env.alice.did]
     assert json.loads(rows[0].source)["reply"]["parent"]["uri"].startswith(f"at://{env.alice.did}/")
-    # Bob has no identity of his own, which a like outside the room needs.
-    env.say(ALICE, f"]posters remove {BOB}", room=room)
-    assert env.records(env.react(BOB, room, own, "\U0001F44D")) == []
+    # A like (or a repost) is Bob's own, and Bob has no identity: nothing
+    # goes out as Alice.
+    for key in ("\U0001F44D", "\U0001F501"):
+        assert env.records(env.react(BOB, room, own, key)) == []
 
 
 def test_posters_edit_and_delete_only_their_own(posters_env):

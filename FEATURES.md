@@ -57,7 +57,7 @@ Going the other way, a like or repost made on Bluesky of a post that is in Matri
 
 You may have more than one Bluesky identity (`]create profile <handle>`, up to `bridge.max_identities_per_user`, 5 by default; bridge admins any number), each with its own handle, DID and Profile Room. One is your **active** identity: the one that follows, chats, likes, reposts and replies for you everywhere except inside your Profile Rooms, and the one the widget acts as. Inside one of your Profile Rooms, that room's own identity acts. `]id` lists them and `]id <number|handle>` switches; until you choose, your first is active. As in matrix-appservice-activitypub and matrix-appservice-nostr. All your identities share one space and one notifications room.
 
-**Letting others post as an identity.** In a Profile Room, [`]posters add @user:example.org`](COMMANDS.md#posters-addremove-userexampleorg) lets someone else (on any homeserver) post as that room's identity from the room: their posts, replies, quotes, reposts and likes there go out as it, and they may edit or delete only their own. `]posters` lists them and `]posters remove` stops one at once.
+**Letting others post as an identity.** In a Profile Room, [`]posters add @user:example.org`](COMMANDS.md#posters-addremove-userexampleorg) lets someone else (on any homeserver) post as that room's identity from the room: their posts, replies and quotes there go out as it (their likes and 🔁 reposts stay their own), and they may edit or delete only their own. `]posters` lists them and `]posters remove` stops one at once.
 
 ## Users of other homeservers
 

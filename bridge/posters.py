@@ -91,12 +91,16 @@ async def poster_room_account(app: FastAPI, sender: str, room_id: str) -> Accoun
     return None
 
 
-async def posting_account(app: FastAPI, sender: str, room_id: str) -> tuple[Account | None, bool]:
-    """Who acts for ``sender``'s like, repost or reply in ``room_id``, and
-    whether it may go out. In a Profile Room that lets them post, its
-    identity, while its owner may use the bridge. Anywhere else, as
-    ``bridge.identities.acting_account``, while they may themselves."""
-    account = await poster_room_account(app, sender, room_id)
+async def posting_account(
+    app: FastAPI, sender: str, room_id: str, *, as_poster: bool = True
+) -> tuple[Account | None, bool]:
+    """Who acts for ``sender``'s reply, like or repost in ``room_id``, and
+    whether it may go out. A reply in a Profile Room that lets them post
+    (``as_poster``): its identity, while its owner may use the bridge. A
+    like or repost (not ``as_poster``) is always their own. Anywhere
+    else, as ``bridge.identities.acting_account``, while they may
+    themselves."""
+    account = await poster_room_account(app, sender, room_id) if as_poster else None
     if account is not None:
         return account, await may_use_bridge(app, account.matrix_user_id)
     if not await may_use_bridge(app, sender):

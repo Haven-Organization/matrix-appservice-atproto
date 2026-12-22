@@ -17,8 +17,8 @@ Same triggers as matrix-appservice-activitypub:
 "A post" is any Matrix event that stands for one: a mirrored remote post
 in any room, or a local user's own post. The action is taken as whoever
 did it in Matrix, so they need an identity of their own, except that in a
-Profile Room someone its owner allowed to post there acts as the room's
-identity (see ``bridge.posters``).
+Profile Room someone its owner allowed to post there replies as the room's
+identity (see ``bridge.posters``); their likes and reposts stay their own.
 
 A repost or quote also leaves a card in the reposter's own Profile Room
 ("🔁 reposted X's post"), since that -- not the room the post happened to
@@ -264,7 +264,8 @@ async def maybe_handle_reaction(request: Request, event: dict) -> bool:
     if target is None:
         return False  # a reaction to something that isn't a post
     repository = app.state.repository
-    account, allowed = await posting_account(app, sender, room_id)
+    # A reaction is the reactor's own, even where they may post as the room.
+    account, allowed = await posting_account(app, sender, room_id, as_poster=False)
     if not allowed:
         return True  # not a user of the bridge, or one whose access was taken away
     if account is None:
