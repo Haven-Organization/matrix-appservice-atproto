@@ -109,6 +109,18 @@ def test_whose_labels(tmp_path):
     assert policy.check("x@example.net").kind is RejectionKind.INVALID
 
 
+def test_a_reserved_name_is_its_matrix_users_own(tmp_path):
+    policy = build_handle_domains(make_config(tmp_path))
+    root = policy.matrix_user_for_label("root")
+    assert policy.check("root").kind is RejectionKind.RESERVED
+    assert policy.check("root", ALICE).kind is RejectionKind.RESERVED
+    assert policy.check("root", root) is None
+    assert policy.check("root@example.com", policy.matrix_user_for_label("root@example.com")) is None
+    # Not someone else's name on another domain, nor the bridge's own labels.
+    assert policy.check("root@example.com", root).kind is RejectionKind.RESERVED
+    assert policy.check("pds", policy.matrix_user_for_label("pds")).kind is RejectionKind.RESERVED
+
+
 def test_label_hosts_of_an_additional_domain_only_resolve_handles(tmp_path):
     config = make_config(tmp_path)
     repository = SqliteBridgeRepository(":memory:")

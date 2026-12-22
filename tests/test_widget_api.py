@@ -663,7 +663,7 @@ def test_the_default_profile_is_described(env, monkeypatch):
         "matrix": {"display_name": "Alice A", "avatar_mxc": "mxc://example.org/pic", "banner_mxc": None},
         "link_bot": "@bluesky:example.org", "sibling_bots": [], "create_v2": True,
     }
-    monkeypatch.setattr(env.app.state.handle_policy, "check", lambda label: SimpleNamespace(message="Reserved."))
+    monkeypatch.setattr(env.app.state.handle_policy, "check", lambda label, owner=None: SimpleNamespace(message="Reserved."))
     assert profile()["problem"] == "Reserved."
     add_account(env)
     assert profile()["problem"] is None

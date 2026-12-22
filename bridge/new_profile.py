@@ -181,7 +181,7 @@ async def _identity_problem(app: FastAPI, user: str, wanted: NewProfile) -> tupl
     claim = await repository.get_handle_claim(label)
     if claim is not None and claim.matrix_user_id != user:
         return f"'{policy.handle_for_label(label)}' is already another user's handle.", label
-    rejection = policy.namespace_problem(user, label) or policy.check(label)
+    rejection = policy.namespace_problem(user, label) or policy.check(label, user)
     if rejection is None and claim is None:
         rejection = await matrix_name_problem(
             policy, matrix_user_exists(app.state.synapse), matrix_user_id=user, label=label

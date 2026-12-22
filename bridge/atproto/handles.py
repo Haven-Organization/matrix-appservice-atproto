@@ -114,9 +114,13 @@ class HandlePolicy:
             return None
         return label
 
-    def check(self, label: str) -> Rejection | None:
+    def check(self, label: str, own: bool = False) -> Rejection | None:
         """Why ``label`` may not be claimed, or ``None`` if nothing here
-        objects to it."""
+        objects to it. ``own``: asked for by the Matrix user of that name on
+        this domain's homeserver, who may take a name on the built-in list
+        (an operator's @root gets root), as their homeserver already gave
+        it to them. ``handles.reserved`` and the bridge's own labels stay
+        closed to everyone."""
         if not label:
             return Rejection(RejectionKind.INVALID, "The username has no letters or digits to build a handle from.")
         if len(label) > MAX_LABEL_LENGTH or len(self.handle_for_label(label)) > MAX_HANDLE_LENGTH:
@@ -142,7 +146,7 @@ class HandlePolicy:
         for form in forms:
             if any(fnmatch.fnmatchcase(form, pattern) for pattern in self._reserved_patterns):
                 return Rejection(RejectionKind.RESERVED, f"'{label}' is reserved on this server.")
-        if label not in self._allowed and not forms.isdisjoint(RESERVED_HANDLE_LABELS):
+        if not own and label not in self._allowed and not forms.isdisjoint(RESERVED_HANDLE_LABELS):
             return Rejection(RejectionKind.RESERVED, f"'{label}' is a reserved name.")
         return None
 

@@ -101,7 +101,7 @@ async def claim_handle_for_user(
     if existing is not None and existing.matrix_user_id == matrix_user_id:
         return existing
 
-    rejection = policy.namespace_problem(matrix_user_id, label) or policy.check(label)
+    rejection = policy.namespace_problem(matrix_user_id, label) or policy.check(label, matrix_user_id)
     if rejection is not None:
         raise HandleRejected(rejection)
 
@@ -153,7 +153,7 @@ async def audit_handle_claims(repository: BridgeRepository, policy) -> list[tupl
     is the operator's call, this only finds them."""
     conflicts = []
     for claim in await repository.list_handle_claims():
-        rejection = policy.check(claim.label)
+        rejection = policy.check(claim.label, claim.matrix_user_id)
         if rejection is not None:
             conflicts.append((claim, rejection))
     return conflicts

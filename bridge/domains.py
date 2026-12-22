@@ -108,11 +108,14 @@ class HandleDomains:
                 return self.stored(local, domain)
         return self.primary.label_for_host(host)
 
-    def check(self, label: str) -> Rejection | None:
+    def check(self, label: str, owner: str | None = None) -> Rejection | None:
+        """``owner``: who wants it; their own Matrix name may be on the
+        built-in reserved list (see ``HandlePolicy.check``)."""
         policy = self.policy_for(label)
         if policy is None:
             return Rejection(RejectionKind.INVALID, f"'{label}' isn't on a domain of this bridge.")
-        return policy.check(self.split(label)[0])
+        own = owner is not None and self.matrix_user_for_label(label) == owner
+        return policy.check(self.split(label)[0], own=own)
 
     # -- whose labels -------------------------------------------------------------------
 

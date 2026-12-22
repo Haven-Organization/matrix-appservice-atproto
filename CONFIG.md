@@ -434,7 +434,7 @@ Keep `bridge.db` as a backup. There is no tool for the reverse direction.
 
 ## `handles`
 
-A handle is a real hostname on your domain, so four layers decide which names may be handed out: a built-in list of names any site is likely to care about (`bridge/atproto/reserved_handles.py`), your own `handles.reserved`, a live check that the name isn't another Matrix user's on that domain's homeserver (`alice.example.org` is kept for `@alice:example.org`), and a live check that the hostname reaches this bridge.
+A handle is a real hostname on your domain, so four layers decide which names may be handed out: a built-in list of names any site is likely to care about (`bridge/atproto/reserved_handles.py`), your own `handles.reserved`, a live check that the name isn't another Matrix user's on that domain's homeserver (`alice.example.org` is kept for `@alice:example.org`), and a live check that the hostname reaches this bridge. A name on the built-in list is still open to the Matrix user it belongs to on that domain's homeserver (`@root:example.org` may take `root.example.org`), since their homeserver already gave it to them.
 
 #### `handles.allowed`
 

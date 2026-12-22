@@ -267,7 +267,7 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
         label = policy.default_label(user)
         claim = await app.state.repository.get_handle_claim(label)
         if claim is None or claim.matrix_user_id != user:
-            rejection = policy.namespace_problem(user, label) or policy.check(label)
+            rejection = policy.namespace_problem(user, label) or policy.check(label, user)
             if rejection is None and claim is None:
                 rejection = await matrix_name_problem(
                     policy, matrix_user_exists(app.state.synapse), matrix_user_id=user, label=label
