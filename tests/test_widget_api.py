@@ -659,7 +659,8 @@ def test_the_default_profile_is_described(env, monkeypatch):
 
     monkeypatch.setattr(env.synapse, "get_profile", get_profile, raising=False)
     assert profile() == {
-        "access": "eligible", "handle": "@alice.example.org", "problem": None, "custom": True, "display_name": "Alice A",
+        "access": "eligible", "handle": "@alice.example.org", "problem": None, "custom": True, "domain_handle": None,
+        "display_name": "Alice A",
         "matrix": {"display_name": "Alice A", "avatar_mxc": "mxc://example.org/pic", "banner_mxc": None},
         "link_bot": "@bluesky:example.org", "sibling_bots": [], "create_v2": True,
     }

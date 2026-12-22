@@ -586,3 +586,20 @@ def test_a_command_in_a_thread_is_answered_there(env):
     env.say(ALICE, "]id")
     assert all("m.relates_to" not in sent for _room, sent in env.synapse.sent[before:])
 
+
+def test_the_widget_offers_the_domain_to_whom_may_take_it(tmp_path):
+    from bridge.widget import _domain_handle_offer
+
+    async def never_server_admin(mxid):
+        return False
+
+    config = make_config(tmp_path)
+    repository = SqliteBridgeRepository(":memory:")
+    app = SimpleNamespace(state=SimpleNamespace(
+        config=config, handle_policy=build_handle_domains(config), repository=repository,
+        synapse=SimpleNamespace(is_server_admin=never_server_admin),
+    ))
+    assert run(_domain_handle_offer(app, ADMIN)) == "example.org"
+    assert run(_domain_handle_offer(app, ALICE)) is None
+    run(repository.claim_handle("_", ADMIN))
+    assert run(_domain_handle_offer(app, ADMIN)) is None

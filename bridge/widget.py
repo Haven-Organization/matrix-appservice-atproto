@@ -67,7 +67,7 @@ from bridge.inviting import invite_into_bridge_room
 from bridge.global_profile_sync import GLOBAL_BANNER_FIELD, global_profile, sibling_bots
 from bridge import new_profile as new_profile_flow
 from bridge.post_mirroring import import_post
-from bridge.handle_provisioning import matrix_name_problem, matrix_user_exists
+from bridge.handle_provisioning import domain_handle_problem, matrix_name_problem, matrix_user_exists
 from bridge.profile_sync import sync_profile_record
 from bridge.spaces import add_room_to_space, replace_user_space
 from bridge.synapse_client import SynapseError
@@ -251,6 +251,20 @@ async def _display_name(request: Request, user_id: str) -> str | None:
         return None
 
 
+async def _domain_handle_offer(app: Any, user: str) -> str | None:
+    """``user``'s domain, if they may take it itself as a handle
+    (``handles.domain_handles``) and nobody holds it yet."""
+    policy = app.state.handle_policy
+    label = policy.requested_label(user, policy.user_domain(user))
+    if label is None or policy.namespace_problem(user, label) is not None:
+        return None
+    if await app.state.repository.get_handle_claim(label) is not None:
+        return None
+    if await domain_handle_problem(app, user) is not None:
+        return None
+    return policy.handle_for_label(label)
+
+
 async def _default_profile(request: Request, user: str, own: Any) -> dict[str, Any]:
     """What "create profile" would give the user, and whether they may
     (``access``: "eligible", "matrix-only" or "none"; ``problem``: why it
@@ -259,6 +273,7 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
     localpart, _, server = user.removeprefix("@").partition(":")
     local = await may_use_bridge(app, user)
     problem = None
+    domain_handle = None
     if own is not None:
         handle = app.state.pds.handle_of(own)
     elif local:
@@ -277,6 +292,7 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
             elif claim is not None:
                 problem = f"'{policy.handle_for_label(label)}' is already another user's handle."
         handle = policy.handle_for_label(label)
+        domain_handle = await _domain_handle_offer(app, user)
     else:
         handle = f"{label_for_localpart(localpart)}.{server}"
     matrix = None
@@ -290,6 +306,8 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
         access, problem = MATRIX_ONLY, MATRIX_ONLY_REFUSAL
     return {
         "access": access, "handle": f"@{handle}", "problem": problem, "custom": local,
+        # Their domain itself, when they may take it as a handle and nobody has.
+        "domain_handle": domain_handle,
         "display_name": (matrix or {}).get("display_name") or localpart,
         # The combined Create Profile (bridge.new_profile): the global
         # profile it starts from, and the bot to invite into a room to adopt.
