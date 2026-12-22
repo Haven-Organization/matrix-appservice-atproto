@@ -127,7 +127,7 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
         await add_room_to_space(app, user, room_id, order=PROFILE_ROOM_SPACE_ORDER)
         await _welcome_to_profile_room(request, room_id=room_id, joined_user=user)
         return True
-    if await repository.get_notifications_room_owner(room_id) == user:
+    if user in await repository.get_notifications_room_owners(room_id):
         await add_room_to_space(app, user, room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER)
         return True
     if await repository.get_remote_account_for_room(room_id) is not None:

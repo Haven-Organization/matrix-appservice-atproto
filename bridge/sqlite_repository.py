@@ -845,6 +845,16 @@ class SqliteBridgeRepository:
 
         return await self._run(query)
 
+    async def get_notifications_room_owners(self, room_id: str) -> list[str]:
+        def query(conn: sqlite3.Connection) -> list[str]:
+            rows = conn.execute(
+                "SELECT matrix_user_id FROM user_rooms WHERE notifications_room_id = ? ORDER BY matrix_user_id",
+                (room_id,),
+            ).fetchall()
+            return [row[0] for row in rows]
+
+        return await self._run(query)
+
     async def get_space_owner(self, room_id: str) -> str | None:
         def query(conn: sqlite3.Connection) -> str | None:
             row = conn.execute("SELECT matrix_user_id FROM user_rooms WHERE space_room_id = ?", (room_id,)).fetchone()

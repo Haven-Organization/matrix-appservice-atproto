@@ -372,7 +372,7 @@ async def _replace_permission(request: Request, *, kind: str, room_id: str, send
         account = await repository.get_account(chat.local_did) if chat else None
         return account is not None and account.matrix_user_id == sender
     if kind == "notifications":
-        return await repository.get_notifications_room_owner(room_id) == sender
+        return sender in await repository.get_notifications_room_owners(room_id)
     return False
 
 
@@ -395,6 +395,11 @@ async def _classify_for_replace(request: Request, *, room_id: str, sender: str, 
     if not await _replace_permission(request, kind=kinds[0], room_id=room_id, sender=sender):
         who = "a server admin" if kinds[0] == "remote" else "its owner or a server admin"
         await notice(request, reply_room_id, f"Only {who} can replace this room.")
+        return None
+    owners = await request.app.state.repository.get_notifications_room_owners(room_id)
+    if kinds[0] == "notifications" and len(owners) > 1:
+        # A replacement would be one person's: the others would be left behind.
+        await notice(request, reply_room_id, "This notifications room is shared by several people, so it can't be replaced.")
         return None
     if kinds[0] == "profile" and await _shared_with_other_bridges(request, room_id):
         # The other bridges would stay bound to the tombstoned room.

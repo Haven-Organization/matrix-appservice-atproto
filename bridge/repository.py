@@ -373,6 +373,11 @@ class BridgeRepository(Protocol):
 
     async def get_notifications_room_owner(self, room_id: str) -> str | None: ...
 
+    async def get_notifications_room_owners(self, room_id: str) -> list[str]:
+        """Everyone whose notifications room ``room_id`` is: one room may be
+        shared by several users (the same person's accounts, say)."""
+        ...
+
     async def get_space_owner(self, room_id: str) -> str | None: ...
 
     # -- third-party access -----------------------------------------------

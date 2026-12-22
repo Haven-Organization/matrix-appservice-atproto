@@ -431,8 +431,8 @@ async def _room_details(request: Request, user: str, room_id: str) -> dict[str, 
             "handle": other.handle if other else None,
             "did": chat.remote_did,
         }
-    elif (owner := await repository.get_notifications_room_owner(room_id)) is not None:
-        room = {"kind": "notifications", "is_owner": owner == user}
+    elif owners := await repository.get_notifications_room_owners(room_id):
+        room = {"kind": "notifications", "is_owner": user in owners}
     elif (owner := await repository.get_space_owner(room_id)) is not None:
         room = {"kind": "space", "is_owner": owner == user}
     return room

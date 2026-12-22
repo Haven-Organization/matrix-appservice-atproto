@@ -419,6 +419,7 @@ The commands below directly manipulate the binding between a Matrix room and a B
 - Your own Profile Room: you, or a server admin.
 - A Remote User Room: a server admin only.
 - A Chat room or notifications room: its owner, or a server admin.
+- A notifications room shared by several people (one person's accounts on two homeservers, say, each pointed at the same room by a server admin): never, since the others would be left behind.
 
 **Notes:** Nobody is removed from the retired room. Refuses outright if the room turns out to be registered as more than one kind of room at once; that means something is already wrong and this isn't the way to fix it. Also refuses for a Profile Room shared with other bridges (it carries another bridge's `m.bridge` state, or one of `appservice.other_bot_users` / `other_bridge_users` is in it): they would be left behind in the old room.
 

@@ -287,3 +287,25 @@ def test_notifications_room_as_dm_is_an_admin_setting() -> None:
 
     [definition] = [d for d in known_settings() if d.key == "bridge.notifications_room_as_dm"]
     assert definition.value_type == "bool" and definition.editable
+
+
+def test_a_notifications_room_may_be_shared() -> None:
+    # The same person's accounts on two homeservers, say, in one room.
+    import asyncio
+
+    from bridge.sqlite_repository import SqliteBridgeRepository
+
+    async def run() -> None:
+        repository = SqliteBridgeRepository(":memory:")
+        await repository.set_notifications_room("@a:example.org", "!shared:example.org")
+        await repository.set_notifications_room("@b:example.com", "!shared:example.org")
+        await repository.set_notifications_room("@c:example.org", "!own:example.org")
+        assert await repository.get_notifications_room_owners("!shared:example.org") == [
+            "@a:example.org",
+            "@b:example.com",
+        ]
+        assert await repository.get_notifications_room_owners("!own:example.org") == ["@c:example.org"]
+        assert await repository.get_notifications_room_owners("!none:example.org") == []
+        assert await repository.get_notifications_room("@b:example.com") == "!shared:example.org"
+
+    asyncio.run(run())
