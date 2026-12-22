@@ -328,6 +328,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _list_str_field("handles.reserved", "handles", "reserved", "Reserved handles", "Subdomains of the domain nobody may take as a handle, on top of the built-in list. Exact labels or globs like \"ns*\"."),
         _list_str_field("handles.allowed", "handles", "allowed", "Allowed handles", "Labels from the built-in reserved list this site hands out anyway."),
         _bool_field("handles.verify_routing", "handles", "verify_routing", "Verify handle routing", "Before granting a handle, check that its hostname really reaches this bridge. Only turn off for local development."),
+        _enum_field("handles.domain_handles", "handles", "domain_handles", "Domain handles", "Who may take a domain itself as a handle (example.org rather than alice.example.org): \"admins\" (bridge admins) or \"off\" (nobody).", ("admins", "off")),
         # -- atproto --
         _str_field("atproto.plc_directory", "atproto", "plc_directory", "PLC directory", "The did:plc directory new accounts are registered with. Set once at deployment.", editable=False),
         _list_str_field("atproto.relays", "atproto", "relays", "Relays", "Relays asked to crawl this PDS, which is what makes local accounts visible in the Bluesky app.", check=_check_url),

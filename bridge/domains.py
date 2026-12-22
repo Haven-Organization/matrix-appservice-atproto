@@ -38,6 +38,10 @@ from bridge.atproto.handle_probe import PROBE_PATH_PREFIX
 from bridge.atproto.handles import HandlePolicy, Rejection, RejectionKind, infrastructure_labels, label_for_localpart
 
 THIRD_PARTY_SEPARATOR = "--"
+# The stored label of the domain itself as a handle (``example.org``, not
+# ``alice.example.org``), see ``HandleDomains.is_domain_label``. Never a
+# label otherwise: labels are a-z, 0-9 and hyphens.
+DOMAIN_LABEL = "_"
 
 
 class HandleDomains:
@@ -95,13 +99,21 @@ class HandleDomains:
 
     # -- the HandlePolicy interface --------------------------------------------------
 
+    def is_domain_label(self, label: str) -> bool:
+        """Whether ``label`` is a domain itself as a handle. Who may hold
+        one is ``bridge.handle_provisioning.domain_handle_problem``'s to say."""
+        return self.split(label)[0] == DOMAIN_LABEL
+
     def handle_for_label(self, label: str) -> str:
         local, domain = self.split(label)
-        return f"{local}.{domain}"
+        return domain if local == DOMAIN_LABEL else f"{local}.{domain}"
 
     def label_for_host(self, host: str) -> str | None:
         """The stored label a request's ``Host`` header names, or ``None``.
         The most specific domain wins, should one domain be under another."""
+        bare = host.lower().split(":", 1)[0].rstrip(".")
+        if bare in self.domains:
+            return self.stored(DOMAIN_LABEL, bare)
         for domain in sorted(self._additional, key=len, reverse=True):
             local = self._additional[domain][1].label_for_host(host)
             if local is not None:
@@ -114,6 +126,8 @@ class HandleDomains:
         policy = self.policy_for(label)
         if policy is None:
             return Rejection(RejectionKind.INVALID, f"'{label}' isn't on a domain of this bridge.")
+        if self.is_domain_label(label):
+            return None
         own = owner is not None and self.matrix_user_for_label(label) == owner
         return policy.check(self.split(label)[0], own=own)
 
@@ -138,6 +152,8 @@ class HandleDomains:
         domain no longer configured. Someone else's Matrix name is theirs
         here too, as in the other bridges (see ``bridge.handle_provisioning``)."""
         local, domain = self.split(label)
+        if local == DOMAIN_LABEL:
+            return None
         if domain == self.domain:
             return f"@{local}:{self.server_name}"
         found = self._additional.get(domain)
@@ -180,6 +196,8 @@ class HandleDomains:
         another domain."""
         domain = self.user_domain(mxid)
         name = text.strip().lower().removeprefix("@").rstrip(".")
+        if name == domain:
+            return self.stored(DOMAIN_LABEL, domain)
         if name.endswith(f".{domain}"):
             name = name[: -len(domain) - 1]
         elif "@" in name:
@@ -199,6 +217,8 @@ class HandleDomains:
         local, domain = self.split(label)
         if domain != self.user_domain(mxid):
             return Rejection(RejectionKind.INVALID, f"Your handles are on {self.user_domain(mxid)}.")
+        if local == DOMAIN_LABEL:
+            return None
         suffix = self._third_party_suffix(mxid)
         if suffix is None:
             if THIRD_PARTY_SEPARATOR in local:

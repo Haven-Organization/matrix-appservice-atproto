@@ -62,6 +62,18 @@ server {
     }
 }
 
+# Optional: the domain itself as a handle (example.org, handles.domain_handles).
+# Add these two locations to the server block that serves example.org itself:
+#
+#    location = /.well-known/atproto-did {
+#        proxy_set_header Host $host;
+#        proxy_pass http://matrix_appservice_atproto;
+#    }
+#    location ^~ /_bridge/handle-probe/ {
+#        proxy_set_header Host $host;
+#        proxy_pass http://matrix_appservice_atproto;
+#    }
+
 # The PDS itself: ONE hostname for all accounts (bridge.public_base_url),
 # which relays and other servers talk to. An exact server_name, so it wins
 # over the wildcard block above; the same wildcard certificate covers it if

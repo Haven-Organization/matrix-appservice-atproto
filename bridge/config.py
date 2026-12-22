@@ -338,6 +338,9 @@ class HandlesSection:
     # only turn off where the bridge can't reach its own public hostnames
     # (local development without the wildcard DNS/TLS in place).
     verify_routing: bool = True
+    # Who may take a domain itself as a handle (example.org, not
+    # alice.example.org): "admins" (bridge admins) or "off" (nobody).
+    domain_handles: str = "admins"
 
 
 @dataclass(frozen=True)
@@ -428,6 +431,17 @@ def _string_list(section: dict[str, Any], key: str, section_name: str) -> list[s
     if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
         raise ConfigError(f"{section_name}.{key} must be a list of non-empty strings")
     return [item.strip() for item in value]
+
+
+DOMAIN_HANDLE_CHOICES = ("admins", "off")
+
+
+def _domain_handles(value: Any) -> str:
+    if value is False:  # YAML reads a bare off as false
+        value = "off"
+    if value not in DOMAIN_HANDLE_CHOICES:
+        raise ConfigError(f"handles.domain_handles must be one of {', '.join(DOMAIN_HANDLE_CHOICES)}, got {value!r}")
+    return value
 
 
 def _label_list(section: dict[str, Any], key: str) -> list[str]:
@@ -656,6 +670,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         reserved=_label_list(handles_raw, "reserved"),
         allowed=_label_list(handles_raw, "allowed"),
         verify_routing=bool(handles_raw.get("verify_routing", True)),
+        domain_handles=_domain_handles(handles_raw.get("domain_handles", "admins")),
     )
 
     atproto_raw = raw.get("atproto", {}) or {}

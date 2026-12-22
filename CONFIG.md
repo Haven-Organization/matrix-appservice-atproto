@@ -66,6 +66,7 @@ These are documented inline in `config.example.yaml` and only summarised here.
 | `storage.backend` | `sqlite` | `sqlite` or `postgresql`. See [`storage`](#storage). |
 | `storage.data_dir` | `./data` | Where `bridge.db` is kept (SQLite). |
 | `handles.reserved` | `[]` | Subdomains nobody may claim as a handle. |
+| `handles.domain_handles` | `admins` | Who may take a domain itself as a handle (`example.org`): `admins` or `off`. See [`handles.domain_handles`](#handlesdomain_handles). |
 | `logging.level` | `INFO` | Log level. |
 
 Changing `space_name`, `notifications_room_name` or their avatars affects rooms created afterwards; existing ones keep what they have.
@@ -455,6 +456,17 @@ It never overrides `handles.reserved` or the bridge's own hostnames.
 **Default:** `true`
 
 Before granting a handle, the bridge requests a challenge from that exact hostname over the public internet and requires that it is itself what answers. This is what catches a subdomain taken by another service that nobody listed in `reserved`. Leave it on in production. Turn it off only where the bridge can't reach its own public hostnames, such as local development without the wildcard DNS and certificate in place.
+
+#### `handles.domain_handles`
+
+**Default:** `admins`
+
+Who may take a domain itself as a handle: `example.org` rather than `alice.example.org`, for the primary domain or one of `bridge.additional_domains`. A handle like that speaks for the whole site (a project's or organisation's own account), so it is never anyone's by default:
+
+- `admins`: bridge admins (`bridge.admins`, or a server admin when `synapse.admin_token` lets the bridge ask), and only on the domain their own handles are on (`@root:example.com` may take `example.com`, not `example.org`).
+- `off`: nobody.
+
+It is asked for like any other handle, by name: `]create profile example.org`, or the widget's Create Profile with that as the handle. Every other check still applies: one holder per domain, and the routing check against `https://example.org/.well-known/atproto-did`, which needs the domain's own web server to pass that path (and `/_bridge/handle-probe/`) to the bridge with the `Host` header kept. See [INSTALL.md](INSTALL.md#the-domain-itself-as-a-handle). A user who isn't allowed is told so before anything is changed.
 
 ---
 

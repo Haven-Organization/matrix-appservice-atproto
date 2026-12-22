@@ -31,7 +31,7 @@ from bridge.atproto.plc import build_operation, build_tombstone, did_for_genesis
 from bridge.atproto.repo import sign_commit
 from bridge.atproto.tid import TidClock
 from bridge.domains import HandleDomains
-from bridge.handle_provisioning import UserExists, claim_handle_for_user
+from bridge.handle_provisioning import DomainHandleProblem, UserExists, claim_handle_for_user
 from bridge.record_sources import RecordSources, RecordUnavailable, inline_source
 from bridge.repository import Account, BridgeRepository, RecordRow
 
@@ -97,9 +97,11 @@ class Pds:
         plc_directory: str,
         relays: list[str],
         user_exists: UserExists | None = None,
+        domain_handle: DomainHandleProblem | None = None,
     ) -> None:
         self._repository = repository
         self._user_exists = user_exists
+        self._domain_handle = domain_handle
         self._firehose = firehose
         self._sources = sources
         self._handle_policy = handle_policy
@@ -261,6 +263,7 @@ class Pds:
                 matrix_user_id=matrix_user_id,
                 label=label,
                 user_exists=self._user_exists,
+                domain_handle=self._domain_handle,
             )
             rotation_key = await self._rotation_key()
             signing_key = SigningKey.generate()

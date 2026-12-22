@@ -8,6 +8,8 @@ feature happens to create the account. Order of checks, cheapest first:
    homeserver after it if they are of another homeserver (see
    ``bridge.domains``). Whether they may use the bridge at all (a local
    user, or a grant) is decided before this, by ``bridge.third_party``.
+   The domain itself as a handle (``example.org``) is only for whom
+   ``handles.domain_handles`` lets have it (``domain_handle_problem``).
 2. ``HandlePolicy.check``: syntax, and the reserved lists.
 3. Nobody else holds the label.
 4. The label isn't another Matrix user's name on that domain's homeserver
@@ -23,6 +25,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Awaitable, Callable
 
+from bridge.admins import is_admin
 from bridge.atproto.handle_probe import HandleRoutingProber, ProbeResult
 from bridge.atproto.handles import Rejection, RejectionKind
 from bridge.repository import BridgeRepository, HandleClaim
@@ -32,6 +35,21 @@ logger = logging.getLogger(__name__)
 
 # Whether a Matrix user exists (see ``matrix_user_exists``).
 UserExists = Callable[[str], Awaitable[bool]]
+# Why a Matrix user may not have a domain itself as a handle, or None.
+DomainHandleProblem = Callable[[str], Awaitable[Rejection | None]]
+
+
+async def domain_handle_problem(app: Any, matrix_user_id: str) -> Rejection | None:
+    """Why ``matrix_user_id`` may not take a domain itself as a handle
+    (``example.org`` rather than ``alice.example.org``), by
+    ``handles.domain_handles``: bridge admins only ("admins", the
+    default), or nobody ("off"). A domain's own handle speaks for the whole
+    site, so it is never anyone's by default."""
+    if app.state.config.handles.domain_handles == "off":
+        return Rejection(RejectionKind.RESERVED, "A domain itself can't be a handle on this bridge.")
+    if not await is_admin(app, matrix_user_id):
+        return Rejection(RejectionKind.RESERVED, "Only a bridge admin can take a domain itself as a handle.")
+    return None
 
 
 def matrix_user_exists(synapse: Any) -> UserExists:
@@ -79,6 +97,7 @@ async def claim_handle_for_user(
     matrix_user_id: str,
     label: str | None = None,
     user_exists: UserExists | None = None,
+    domain_handle: DomainHandleProblem | None = None,
 ) -> HandleClaim:
     """Return ``matrix_user_id``'s claim on ``label`` (a stored label, see
     ``bridge.domains``; by default the one a bare "create profile" gives
@@ -91,6 +110,8 @@ async def claim_handle_for_user(
     ``policy`` is a ``bridge.domains.HandleDomains``. ``prober`` is
     ``None`` when ``handles.verify_routing`` is off. ``user_exists``
     (``None``: no check) tells whether another Matrix user has the name.
+    ``domain_handle`` says who may have a domain itself as a handle
+    (``None``: nobody).
     """
     if not matrix_user_id.startswith("@") or ":" not in matrix_user_id:
         raise HandleRejected(Rejection(RejectionKind.INVALID, f"{matrix_user_id} is not a Matrix user."))
@@ -102,6 +123,12 @@ async def claim_handle_for_user(
         return existing
 
     rejection = policy.namespace_problem(matrix_user_id, label) or policy.check(label, matrix_user_id)
+    if rejection is None and policy.is_domain_label(label):
+        rejection = (
+            await domain_handle(matrix_user_id)
+            if domain_handle is not None
+            else Rejection(RejectionKind.RESERVED, "A domain itself can't be a handle on this bridge.")
+        )
     if rejection is not None:
         raise HandleRejected(rejection)
 

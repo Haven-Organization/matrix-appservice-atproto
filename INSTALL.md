@@ -16,6 +16,7 @@ Setting the bridge up, natively or in Docker. Because every user's handle is its
 - [Handles](#handles)
   - [Handles under their own subdomain](#handles-under-their-own-subdomain)
   - [Handles on more domains](#handles-on-more-domains)
+  - [The domain itself as a handle](#the-domain-itself-as-a-handle)
 - [Letting apps find the bridge](#letting-apps-find-the-bridge)
 - [Things to know before going live](#things-to-know-before-going-live)
 
@@ -287,6 +288,30 @@ If the homeserver serves the additional domain's `matrix_server_name` too, its u
 
 3. The primary registration's user regexes must be pinned to the primary server name, so they no longer match the new bot: `'@at_.*:example\.org'` and `'@bluesky:example\.org'`. Regenerate it with `python -m bridge.appservice` once the tokens are in config.yaml, which pins them.
 4. List the new file in `app_service_config_files` too, and tell the homeserver which of its server names the registration belongs to, with whatever key it uses to place a registration on one of its other server names (e.g. `synaxis_server_name: example.com`; a homeserver serving a single server name can't host this bot). Then restart the homeserver and the bridge.
+
+### The domain itself as a handle
+
+A site's own account can have the bare domain as its handle (`example.org`, as `bsky.app/profile/example.org`) rather than a name under it. Only a bridge admin may take one, on the domain their own handles are on (`handles.domain_handles`, `admins` by default; `off` for nobody), so an ordinary user can never speak for the site.
+
+1. **Route it.** ATProto checks the handle at `https://example.org/.well-known/atproto-did`, which the wildcard block doesn't cover: it belongs to whatever serves `example.org` itself (often the website or the homeserver's well-known files). Add two locations to that server block, passing the `Host` header through as everywhere else:
+
+   ```nginx
+   location = /.well-known/atproto-did {
+       proxy_set_header Host $host;
+       proxy_pass http://matrix_appservice_atproto;
+   }
+   location ^~ /_bridge/handle-probe/ {
+       proxy_set_header Host $host;
+       proxy_pass http://matrix_appservice_atproto;
+   }
+   ```
+
+   `curl https://example.org/.well-known/atproto-did` should now answer `No such handle` from the bridge, with a 404. On an additional domain the bridge answers only those two paths on its bare name too. Alternatively, a DNS record `_atproto.example.org TXT "did=<the DID>"` proves the handle without any web server, but you can only add it once the DID exists, and the bridge's own routing check still needs the second location (or `handles.verify_routing: false`).
+2. **Make yourself a bridge admin** if you aren't: add your Matrix ID to `bridge.admins` and restart the bridge.
+3. **Create it.** As that admin, `]create profile example.org` makes a new identity with that handle and a new Profile Room. Or, to use a room you already have, mark it as your profile room (MSC4501 `profile_user_id` naming you) and choose it in the widget's Create Profile, with `example.org` as the handle. Bridge admins have no identity limit, so it doesn't use up one of yours.
+4. **Check it:** `curl https://example.org/.well-known/atproto-did` prints the account's `did:plc:`, and `bsky.app/profile/example.org` shows the profile once Bluesky's relay has crawled the PDS.
+
+The handle stays with that identity like any other; deleting the identity (`]delete profile`) frees it.
 
 ## Letting apps find the bridge
 

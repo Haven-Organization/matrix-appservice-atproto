@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from bridge import commands, danger
 from bridge.atproto.firehose import Firehose
-from bridge.atproto.handles import RejectionKind
+from bridge.atproto.handles import Rejection, RejectionKind
 from bridge.atproto.routes import router as atproto_router
 from bridge.config import load_config
 from bridge.domains import AdditionalLabelHosts, build_handle_domains
@@ -154,6 +154,60 @@ def test_label_hosts_of_an_additional_domain_only_resolve_handles(tmp_path):
     assert get("/xrpc/com.atproto.server.describeServer", "pds.example.org").text == "primary"
     # The additional domain's own address is AdditionalDomainHosts's to keep.
     assert get("/xrpc/com.atproto.server.describeServer", "bridge.example.com").text == "primary"
+
+
+def test_a_domain_itself_as_a_handle(tmp_path):
+    policy = build_handle_domains(make_config(tmp_path))
+    assert policy.requested_label(CAROL, "example.com") == "_@example.com"
+    assert policy.requested_label(ADMIN, "example.org") == "_"
+    assert policy.requested_label(ADMIN, "@Example.org.") == "_"
+    assert policy.handle_for_label("_@example.com") == "example.com"
+    assert policy.handle_for_label("_") == "example.org"
+    assert policy.label_for_host("example.com") == "_@example.com"
+    assert policy.label_for_host("EXAMPLE.org:443") == "_"
+    assert policy.label_for_host("carol.example.com") == "carol@example.com"
+    # Nobody's Matrix name, and only on the user's own domain.
+    assert policy.matrix_user_for_label("_@example.com") is None
+    assert policy.namespace_problem(CAROL, "_@example.com") is None
+    assert policy.namespace_problem(ALICE, "_@example.com").kind is RejectionKind.INVALID
+    assert policy.check("_@example.com", CAROL) is None  # who may have it is decided at the claim
+
+
+def test_only_the_gate_hands_out_a_domain_handle(tmp_path):
+    policy = build_handle_domains(make_config(tmp_path))
+    repository = SqliteBridgeRepository(":memory:")
+
+    async def admins_only(mxid):
+        return None if mxid == ADMIN else Rejection(RejectionKind.RESERVED, "Only a bridge admin can.")
+
+    async def scenario():
+        with pytest.raises(HandleRejected) as refused:
+            await claim_handle_for_user(repository, policy, None, matrix_user_id=ADMIN, label="_")
+        assert "can't be a handle" in refused.value.rejection.message
+        with pytest.raises(HandleRejected) as refused:
+            await claim_handle_for_user(
+                repository, policy, None, matrix_user_id="@bob:example.org", label="_", domain_handle=admins_only
+            )
+        assert "bridge admin" in refused.value.rejection.message
+        claim = await claim_handle_for_user(repository, policy, None, matrix_user_id=ADMIN, label="_", domain_handle=admins_only)
+        assert claim.label == "_" and policy.handle_for_label(claim.label) == "example.org"
+
+    run(scenario())
+
+
+def test_domain_handle_problem_follows_the_setting(tmp_path):
+    from bridge.handle_provisioning import domain_handle_problem
+
+    async def never_server_admin(mxid):
+        return False
+
+    for setting, admin_ok in (("admins", True), ("off", False)):
+        config = make_config(tmp_path, f"handles:\n  domain_handles: {setting}\n")
+        app = SimpleNamespace(state=SimpleNamespace(config=config, synapse=SimpleNamespace(is_server_admin=never_server_admin)))
+        assert (run(domain_handle_problem(app, ADMIN)) is None) is admin_ok
+        assert run(domain_handle_problem(app, ALICE)) is not None
+    with pytest.raises(Exception, match="domain_handles"):
+        make_config(tmp_path, "handles:\n  domain_handles: anyone\n")
 
 
 def test_claims_several_per_user(tmp_path):
@@ -531,3 +585,4 @@ def test_a_command_in_a_thread_is_answered_there(env):
     before = len(env.synapse.sent)
     env.say(ALICE, "]id")
     assert all("m.relates_to" not in sent for _room, sent in env.synapse.sent[before:])
+

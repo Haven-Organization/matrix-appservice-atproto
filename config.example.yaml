@@ -167,6 +167,9 @@ handles:
   #  - wiki
   #  - git
   #  - "node*"
+  # Who may take a domain itself as a handle (example.org, not
+  # alice.example.org): "admins" (bridge admins) or "off" (nobody).
+  # domain_handles: admins
 
 logging:
   level: INFO
