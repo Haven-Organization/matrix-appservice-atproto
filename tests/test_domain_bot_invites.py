@@ -330,9 +330,17 @@ def test_chat_rooms_keep_the_ghost_as_inviter(env, monkeypatch):
     room = run(chat.ensure_chat_room(env.app, account, identity, "convo"))
     hs = env.homeserver
     create = next(body for (m, p, user, _t), body in zip(hs.calls, hs.bodies) if p.endswith("/createRoom") and user == GHOST)
-    assert create["invite"] == [CAROL, PRIMARY_BOT]
-    assert hs.membership(room, DOMAIN_BOT) is None
-    assert not any(call[1].startswith(f"/_matrix/client/v3/rooms/{room}/") and call[2] == DOMAIN_BOT for call in hs.calls)
+    # The ghost invites the user; the bot in the room is the user's domain bot.
+    assert create["invite"] == [CAROL, DOMAIN_BOT]
+    assert hs.membership(room, DOMAIN_BOT) == "join" and hs.membership(room, PRIMARY_BOT) is None
+    assert domain_bots.room_bot(env.app, room) == DOMAIN_BOT
+    assert hs.requests("POST", "/invite") == []
+    # A user of the primary server name: the primary bot, as before.
+    alice = SimpleNamespace(did="did:plc:alice", matrix_user_id=ALICE)
+    other = run(chat.ensure_chat_room(env.app, alice, identity, "convo2"))
+    create = [body for (m, p, user, _t), body in zip(hs.calls, hs.bodies) if p.endswith("/createRoom") and user == GHOST][-1]
+    assert create["invite"] == [ALICE, PRIMARY_BOT]
+    assert hs.membership(other, PRIMARY_BOT) == "join" and domain_bots.room_bot(env.app, other) is None
 
 
 # The domain bot's invites from the bridge
@@ -468,10 +476,11 @@ def test_a_profile_room_for_a_domain_user_is_invited_to_by_its_bot(env, monkeypa
     monkeypatch.setattr(profile_rooms, "bind_profile_room", bind)
     hs = env.homeserver
     run(profile_rooms.create_profile_room(env.app, SimpleNamespace(did="did:plc:carol", matrix_user_id=CAROL), name="Carol"))
-    ((_u, _t, create),) = hs.requests("POST", "/createRoom")
-    assert "invite" not in create
-    ((user, token, body),) = [c for c in hs.requests("POST", "/invite") if c[2]["user_id"] == CAROL]
+    # Made by the domain bot itself, which invites as part of creating it.
+    ((user, token, create),) = hs.requests("POST", "/createRoom")
     assert (user, token) == (DOMAIN_BOT, "as-domain")
+    assert create["invite"] == [CAROL]
+    assert hs.requests("POST", "/invite") == []
 
 
 def test_invite_level_settings_validate(tmp_path):

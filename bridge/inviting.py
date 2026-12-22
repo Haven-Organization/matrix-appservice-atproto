@@ -9,7 +9,9 @@ helper in that room: it joins (through the backstage space if it can,
 otherwise on an invite from the bot or ghost already there), is raised to
 exactly the room's invite level if it lacks it, invites, and stays. The
 room is never recorded as the domain bot's (``domain_bots.record_room``),
-so the primary bot keeps acting as itself there.
+so the primary bot keeps acting as itself there. A room a domain bot runs
+(one it made for its user, see ``domain_bots.bot_for_user``) needs none
+of this: that bot invites there as the bot of the room.
 
 If anything on the domain bot's side fails, the invite goes out as it did
 before, from the default inviter: nobody loses access.
@@ -22,9 +24,9 @@ person's membership in it changes (``maybe_resync_invite_level``), at most
 once per room every ``RESYNC_COOLDOWN_SECONDS``.
 
 Left alone on purpose: chat rooms (the ghost invites, so the invite is a
-direct message with it), the backstage space's admin invite, the
-notifications room (already the domain bot's own) and rooms made by
-another homeserver.
+direct message with it), the backstage space's admin invite, the rooms
+a domain bot runs already (its users' notifications room, Profile Room
+and space) and rooms made by another homeserver.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from bridge.domain_bots import domain_bots, room_bot, users_domain_bot
+from bridge.domain_bots import acting_bot, domain_bots, room_bot, users_domain_bot
 from bridge.global_profile_sync import may_set, power_level
 from bridge.synapse_client import SynapseError
 from bridge.third_party import is_local_user, may_enter_rooms
@@ -241,15 +243,19 @@ async def resync_invite_level(app: FastAPI, room_id: str) -> bool:
     made (created by the bot); a room adopted as a Profile Room is never
     changed. The bridge's bots and
     ghost that invite there (a domain bot in the room included) are raised
-    to the new level first if they are below it. True if it was changed."""
+    to the new level first if they are below it. In a room a domain bot
+    runs (a Profile Room it made), that bot stands for the primary one.
+    True if it was changed."""
     wanted = await wanted_invite_level(app, room_id)
-    if wanted is None or room_bot(app, room_id) is not None:
+    if wanted is None:
         return False
     level, setters = wanted
+    bot = acting_bot(app, room_id)
+    setters = [bot if setter == _bot(app) else setter for setter in setters]
     synapse = app.state.synapse
     state = await synapse.get_full_state(room_id, as_user_id=_bot(app))
     create = _state_event(state, "m.room.create")
-    if create is None or create.get("sender") != _bot(app):
+    if create is None or create.get("sender") != bot:
         return False  # a room the bridge adopted or linked, not one it made
     current = invite_level(state)
     if current is None or current == level:

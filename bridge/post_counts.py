@@ -53,6 +53,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.atproto.identity import _PUBLIC_APPVIEW, fetch_public
+from bridge.domain_bots import acting_bot
 from bridge.ghost_ids import ghost_user_id
 from bridge.synapse_client import SynapseError
 
@@ -89,10 +90,6 @@ def _enabled(config: Any) -> bool:
 
 def _cooldown(config: Any) -> float:
     return float(getattr(config.bridge, "post_counts_refresh_seconds", 300))
-
-
-def _bot(config: Any) -> str:
-    return f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
 
 def _number(value: Any) -> int | None:
@@ -342,7 +339,8 @@ async def _refresh(app: FastAPI, uri: str, *, interaction: bool) -> None:
     if mirrored is None or not mirrored.event_ids:
         return
     room_id, event_id = mirrored.room_id, mirrored.event_ids[0]
-    bot = _bot(config)
+    # The bot that runs the room: a domain bot's room lists and sends as it.
+    bot = acting_bot(app, room_id)
     try:
         latest = await synapse.latest_relation(room_id, event_id, "m.reference", COUNTS_EVENT_TYPE, as_user_id=bot)
     except SynapseError:

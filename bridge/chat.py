@@ -36,6 +36,7 @@ from bridge.atproto.keys import SigningKey
 from bridge.atproto.service_auth import service_auth_token
 from bridge.matrix_records import MEDIA_MSGTYPES, media_filename, message_body, rich_parts
 from bridge.post_mirroring import redact_as_ghost, render_text
+from bridge.domain_bots import bot_for_user, record_room
 from bridge.ghost_ids import did_for_ghost, ghost_user_id
 from bridge.remote_accounts import ensure_ghost
 from bridge.repository import Account, ChatRoom, PublishedMedia
@@ -134,7 +135,8 @@ async def ensure_chat_room(
         await _reinvite(app, existing.room_id, account.matrix_user_id, ghost_user_id(app, identity.did))
         return existing.room_id
     ghost, _label, _description, avatar_mxc, _profile = await ensure_ghost(app, identity)
-    bot = _bot(app)
+    # The user's domain bot when they have one (bridge.domain_bots).
+    bot = await bot_for_user(app, account.matrix_user_id)
     # Created by the ghost, with the user invited as part of creating it.
     # With bridge.chat_rooms_as_dms that invite is a direct-message one,
     # which is what makes clients file the room as a DM with that person
@@ -150,6 +152,9 @@ async def ensure_chat_room(
         avatar_mxc=avatar_mxc,
         predecessor=predecessor,
     )
+    if bot != _bot(app):
+        # Its room from the start: what is done there "as the bot" is done as it.
+        await record_room(app, room_id, bot)
     await synapse.join_room(room_id, as_user_id=bot)
     await repository.save_chat_room(ChatRoom(room_id, account.did, identity.did, convo_id))
     await add_room_to_space(app, account.matrix_user_id, room_id)

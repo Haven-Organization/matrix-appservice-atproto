@@ -34,7 +34,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from bridge.domain_bots import record_room, users_domain_bot
+from bridge.domain_bots import bot_for_user, record_room
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
 from bridge.synapse_client import SynapseError
@@ -128,7 +128,7 @@ async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | 
     if existing is not None:
         return existing
     config = app.state.config
-    creator = await users_domain_bot(app, matrix_user_id) or _bot(app)
+    creator = await bot_for_user(app, matrix_user_id)
     try:
         room_id = await create_notifications_room(app, matrix_user_id, creator)
     except SynapseError:

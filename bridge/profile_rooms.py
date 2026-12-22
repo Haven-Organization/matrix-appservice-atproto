@@ -1,7 +1,8 @@
 """Creating a local user's Profile Room.
 
-Shared by ``create profile`` and ``replace room``: a room the bot creates
-and administers, marked as an MSC4501 profile room owned by the user, with
+Shared by ``create profile``, the widget's Create Profile and ``replace
+room``: a room the bot creates and administers (the owner's domain bot
+when they have one, see ``bridge.domain_bots.bot_for_user``), marked as an MSC4501 profile room owned by the user, with
 the account bound to it and the profile record published from it.
 """
 
@@ -11,6 +12,7 @@ import logging
 
 from fastapi import FastAPI
 
+from bridge.domain_bots import bot_for_user, create_room_as
 from bridge.inviting import invite_after_creation, split_creation_invites
 from bridge.msc4501 import (
     SOCIAL_PROFILE_ROOM_TYPE,
@@ -78,11 +80,14 @@ async def create_profile_room(
     """Create a Profile Room for ``account`` and bind it. Raises
     ``SynapseError`` if the room can't be made."""
     owner = account.matrix_user_id
+    # The owner's domain bot makes it and runs it, when they have one.
+    creator = await bot_for_user(app, owner)
     # Whoever an additional domain's bot invites (see bridge.inviting) is
     # invited once the room exists.
-    invite_now, invite_later = await split_creation_invites(app, _bot(app), invite if invite is not None else [owner])
-    room_id = await app.state.synapse.create_room(
-        as_user_id=_bot(app),
+    invite_now, invite_later = await split_creation_invites(app, creator, invite if invite is not None else [owner])
+    room_id = await create_room_as(
+        app,
+        creator,
         name=name,
         topic=topic,
         invite=invite_now,
@@ -100,6 +105,6 @@ async def create_profile_room(
         join_rule=app.state.config.bridge.local_profile_room_join_rule,
     )
     logger.info("Created Profile Room %s for %s", room_id, owner)
-    await invite_after_creation(app, room_id, invite_later, _bot(app))
+    await invite_after_creation(app, room_id, invite_later, creator)
     await add_bridge_widget(app, room_id, owner)
     return await bind_profile_room(app, account, room_id)

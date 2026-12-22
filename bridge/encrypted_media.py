@@ -53,6 +53,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import FastAPI, Request
 
 from bridge.commands import _first_line, bot_mxid, is_own_bot, reply_target_event_id
+from bridge.domain_bots import acting_bot
 from bridge.follows import run_in_background
 from bridge.matrix_records import MEDIA_MSGTYPES
 from bridge.synapse_client import SynapseError
@@ -178,7 +179,8 @@ async def _related(app: FastAPI, room_id: str, post_id: str) -> list[dict]:
             found += await synapse.get_relations(room_id, post_id, rel_type, as_user_id=bot)
         except SynapseError:
             logger.info("Could not read the relations of %s", post_id, exc_info=True)
-    listed = set(_bridges(app)) | {bot}
+    # This bridge's own bot there may be a domain bot (bridge.domain_bots).
+    listed = set(_bridges(app)) | {bot, acting_bot(app, room_id)}
     return [e for e in found if e.get("sender") in listed]
 
 

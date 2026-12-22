@@ -64,7 +64,7 @@ from bridge.commands import (
 from bridge import grants
 from bridge.follows import invite_to_room, run_in_background
 from bridge.inviting import invite_into_bridge_room
-from bridge.global_profile_sync import GLOBAL_BANNER_FIELD, global_profile, sibling_bots
+from bridge.global_profile_sync import GLOBAL_BANNER_FIELD, global_profile, sibling_bots_beside
 from bridge import new_profile as new_profile_flow
 from bridge.post_mirroring import import_post
 from bridge.handle_provisioning import domain_handle_problem, matrix_name_problem, matrix_user_exists
@@ -304,6 +304,7 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
     access = "eligible" if local else "none"
     if not local and await is_matrix_only(app, user):
         access, problem = MATRIX_ONLY, MATRIX_ONLY_REFUSAL
+    link_bot = await new_profile_flow.link_bot(app, user)
     return {
         "access": access, "handle": f"@{handle}", "problem": problem, "custom": local,
         # Their domain itself, when they may take it as a handle and nobody has.
@@ -312,10 +313,11 @@ async def _default_profile(request: Request, user: str, own: Any) -> dict[str, A
         # The combined Create Profile (bridge.new_profile): the global
         # profile it starts from, and the bot to invite into a room to adopt.
         "matrix": matrix,
-        "link_bot": new_profile_flow.link_bot(app.state.config),
+        "link_bot": link_bot,
         # Other bridges' bots (appservice.other_bot_users) this bridge
-        # trusts to raise its power level in a shared Profile Room.
-        "sibling_bots": sibling_bots(app.state.config),
+        # trusts to raise its power level in a shared Profile Room: of each
+        # bridge, its bot on link_bot's server name when that one is listed.
+        "sibling_bots": sibling_bots_beside(app.state.config, link_bot),
         "create_v2": True,
     }
 

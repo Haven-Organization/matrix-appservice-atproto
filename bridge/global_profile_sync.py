@@ -44,6 +44,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge.domain_bots import acting_bot
 from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.synapse_client import SynapseError
 
@@ -470,6 +471,22 @@ def sibling_bots(config: Any) -> list[str]:
     return list(config.appservice.other_bot_users)
 
 
+def sibling_bots_beside(config: Any, bot: str) -> list[str]:
+    """The sibling bots to invite into a Profile Room ``bot`` runs: of each
+    other bridge (its bots share a localpart, one per server name), the
+    one on ``bot``'s server name when it is listed, else all of its
+    listed ones."""
+    server = bot.partition(":")[2]
+    by_bridge: dict[str, list[str]] = {}
+    for sibling in sibling_bots(config):
+        by_bridge.setdefault(sibling.partition(":")[0], []).append(sibling)
+    chosen: list[str] = []
+    for siblings in by_bridge.values():
+        same = [sibling for sibling in siblings if sibling.partition(":")[2] == server]
+        chosen.extend(same or siblings)
+    return chosen
+
+
 async def _inviter(app: FastAPI, event: dict[str, Any]) -> str | None:
     """Who sent the invite a join follows, if it followed one."""
     unsigned = event.get("unsigned") or {}
@@ -527,7 +544,7 @@ async def _send_grant(app: FastAPI, room_id: str, joiner: str, owner: str, *, re
     """Raise ``joiner`` by the room's state as it is right now. True when a
     power levels event was sent."""
     synapse = app.state.synapse
-    bot = _bot(app)
+    bot = acting_bot(app, room_id)
     try:
         state = await synapse.get_full_state(room_id, as_user_id=bot)
     except SynapseError:
@@ -596,7 +613,8 @@ async def maybe_grant_sibling_power(app: FastAPI, event: dict[str, Any]) -> bool
     owner = account.matrix_user_id
     if await _inviter(app, event) != owner:
         return False
-    bot = _bot(app)
+    # The bot that runs the room: a domain bot's power is its own.
+    bot = acting_bot(app, room_id)
     try:
         state = await app.state.synapse.get_full_state(room_id, as_user_id=bot)
     except SynapseError:
@@ -621,7 +639,7 @@ async def wait_for_sibling_grant(app: FastAPI, room_id: str, wanted: dict[str, s
     level, give that bridge a while to (see ``maybe_grant_sibling_power``)
     before going on without."""
     synapse = app.state.synapse
-    bot = _bot(app)
+    bot = acting_bot(app, room_id)
     waited = 0.0
     while True:
         try:

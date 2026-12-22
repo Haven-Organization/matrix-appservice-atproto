@@ -286,8 +286,22 @@ def test_the_primary_bot_invited_into_a_domain_bot_room_takes_over(env):
     run(domain_bots.record_room(env.app, "!dm:example.com", DOMAIN_BOT))
     event = {**invite("!dm:example.com", CAROL), "state_key": PRIMARY_BOT}
     assert run(maybe_accept_invite(env.request, event))
-    assert env.homeserver.calls[0][:4] == ("POST", "/_matrix/client/v3/join/!dm:example.com", PRIMARY_BOT, "as-secret")
+    joins = [call for call in env.homeserver.calls if call[0] == "POST" and "/join/" in call[1]]
+    assert joins[0][:4] == ("POST", "/_matrix/client/v3/join/!dm:example.com", PRIMARY_BOT, "as-secret")
     assert domain_bots.room_bot(env.app, "!dm:example.com") is None
+
+
+def test_the_primary_bot_invited_into_a_domain_bots_space_only_joins(env):
+    # The domain bot made it and has the power there: it keeps acting.
+    run(domain_bots.record_room(env.app, "!space:example.com", DOMAIN_BOT))
+    run(env.repository.set_user_space(CAROL, "!space:example.com"))
+    event = {**invite("!space:example.com", CAROL), "state_key": PRIMARY_BOT}
+    assert run(maybe_accept_invite(env.request, event))
+    joins = [call for call in env.homeserver.calls if call[0] == "POST" and "/join/" in call[1]]
+    assert [call[:4] for call in joins] == [
+        ("POST", "/_matrix/client/v3/join/!space:example.com", PRIMARY_BOT, "as-secret")
+    ]
+    assert domain_bots.room_bot(env.app, "!space:example.com") == DOMAIN_BOT
 
 
 def test_the_bot_dm_is_made_by_the_domain_bot(env):

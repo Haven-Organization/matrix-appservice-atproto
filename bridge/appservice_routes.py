@@ -95,6 +95,30 @@ def _check_hs_token(request: Request, authorization: str | None, access_token: s
         raise HTTPException(status_code=403, detail="Invalid or missing hs_token")
 
 
+async def _taken_over(request: Request, room_id: str) -> bool:
+    """Whether the primary bot, invited into ``room_id``, takes it over
+    from the domain bot acting there: not in a room that domain bot made,
+    or a Profile Room or space, where the primary bot would lack the power
+    to act (``bridge.domain_bots``)."""
+    app = request.app
+    domain_bot = room_bot(app, room_id)
+    repository = app.state.repository
+    if await repository.get_account_for_profile_room(room_id) is not None:
+        return False
+    if await repository.get_space_owner(room_id) is not None:
+        return False
+    try:
+        state = await app.state.synapse.get_full_state(room_id, as_user_id=domain_bot)
+    except SynapseError:
+        return True
+    creator = next(
+        (e.get("sender") for e in state if isinstance(e, dict) and e.get("type") == "m.room.create"
+         and e.get("state_key") == ""),
+        None,
+    )
+    return creator != domain_bot
+
+
 async def maybe_accept_invite(request: Request, event: dict) -> bool:
     """Returns True if this was an invite to the bot, or to an additional
     domain's bot (joined, if possible).
@@ -123,6 +147,14 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
             return True
     else:
         if room_bot(request.app, room_id):
+            if not await _taken_over(request, room_id):
+                # The domain bot keeps acting there: the bot only joins, as
+                # itself (a plain join would be made as that domain bot).
+                try:
+                    await synapse.join_room(room_id, as_user_id=bot, as_itself=True)
+                except SynapseError:
+                    logger.warning("Could not join %s on invite from %s", room_id, inviter, exc_info=True)
+                return True
             # The primary bot is in it from now on, and acts as itself.
             await forget_room(request.app, room_id)
         try:
@@ -175,8 +207,10 @@ def _from_the_bridge(config: Any, sender: str) -> bool:
 async def _join_for_the_bridge(request: Request, room_id: str, domain_bot: str, inviter: str) -> None:
     """A domain bot invited by the bridge itself, so it can invite its own
     users there (``bridge.inviting``, which may have joined it already): it
-    joins without a word and never leaves. The room is never recorded as
-    the domain bot's, so the primary bot keeps acting as itself there."""
+    joins without a word and never leaves. The room is not recorded as the
+    domain bot's here, so the primary bot keeps acting as itself there; a
+    chat room made for one of its users is recorded where it is made
+    (``bridge.chat.ensure_chat_room``)."""
     try:
         await request.app.state.synapse.join_room(room_id, as_user_id=domain_bot)
     except SynapseError:

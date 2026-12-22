@@ -4,7 +4,8 @@ every Remote User Room they're in (accounts they follow, or whose posts
 they imported).
 
 One space per Matrix user, created the first time they end up in any
-bridge-managed room. The bot is its creator and the user sits one level
+bridge-managed room. The bot is its creator (the user's domain bot when
+they have one, see ``bridge.domain_bots.bot_for_user``) and the user sits one level
 below (99), the same as in a Profile Room, so the bot can always re-invite
 them.
 
@@ -19,6 +20,7 @@ import logging
 
 from fastapi import FastAPI
 
+from bridge.domain_bots import bot_for_user, create_room_as
 from bridge.inviting import invite_after_creation, split_creation_invites
 from bridge.synapse_client import SynapseError
 
@@ -47,12 +49,14 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
     if existing is not None:
         return existing
     config = app.state.config
+    creator = await bot_for_user(app, matrix_user_id)
     # A user an additional domain's bot invites (see bridge.inviting) is
     # invited once the space exists.
-    invite_now, invite_later = await split_creation_invites(app, _bot(app), [matrix_user_id])
+    invite_now, invite_later = await split_creation_invites(app, creator, [matrix_user_id])
     try:
-        space_room_id = await app.state.synapse.create_room(
-            as_user_id=_bot(app),
+        space_room_id = await create_room_as(
+            app,
+            creator,
             name=config.bridge.space_name,
             invite=invite_now,
             avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
@@ -64,7 +68,7 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
         return None
     await repository.set_user_space(matrix_user_id, space_room_id)
     logger.info("Created space %s for %s", space_room_id, matrix_user_id)
-    await invite_after_creation(app, space_room_id, invite_later, _bot(app))
+    await invite_after_creation(app, space_room_id, invite_later, creator)
     return space_room_id
 
 
@@ -149,9 +153,14 @@ async def replace_user_space(app: FastAPI, matrix_user_id: str) -> str:
             predecessor["event_id"] = last
     except SynapseError:
         pass
-    invite_now, invite_later = await split_creation_invites(app, bot, [matrix_user_id])
-    new_space = await synapse.create_room(
-        as_user_id=bot,
+    # Made by the user's domain bot when they have one, even if the old
+    # space was the primary bot's (the old one is still retired as "the
+    # bot", which acts as whichever bot runs it).
+    creator = await bot_for_user(app, matrix_user_id)
+    invite_now, invite_later = await split_creation_invites(app, creator, [matrix_user_id])
+    new_space = await create_room_as(
+        app,
+        creator,
         name=config.bridge.space_name,
         invite=invite_now,
         avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
@@ -160,7 +169,7 @@ async def replace_user_space(app: FastAPI, matrix_user_id: str) -> str:
         predecessor=predecessor,
     )
     await repository.set_user_space(matrix_user_id, new_space)
-    await invite_after_creation(app, new_space, invite_later, bot)
+    await invite_after_creation(app, new_space, invite_later, creator)
     for child, content in children.items():
         await _set_space_child(app, space_room_id=new_space, child_room_id=child, add=True, order=content.get("order"))
         await _set_space_child(app, space_room_id=old_space, child_room_id=child, add=False)

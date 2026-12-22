@@ -12,10 +12,12 @@ on, see ``bridge.global_profile_sync``) or from what they chose.
 An existing room is adopted only if it is marked as the user's own
 profile room (MSC4501 ``profile_user_id`` naming exactly them), is not a
 space, and they are joined and could rename it. The page invites the
-bot that runs Profile Rooms (``link_bot``: always the primary bot, see
-``bridge.domain_bots``) and raises its power first; the bridge joins and
-checks everything again itself, never trusting the page, and leaves again
-if it refuses.
+bot that will run the room (``link_bot``: the user's domain bot when they
+have one, else the primary bot, see ``bridge.domain_bots.bot_for_user``)
+and raises its power first; the bridge joins as that bot, records the room
+as its room, checks everything again itself, never trusting the page, and
+leaves again if it refuses. A room the primary bot is in already stays
+the primary bot's.
 
 With ``dry_run`` nothing is touched: only what can be checked beforehand
 is (the handle, the identity limit, the room). Creating the identity
@@ -36,7 +38,7 @@ from bridge.admins import is_admin
 from bridge.chat import ensure_declaration
 from bridge.commands import bot_mxid, notice
 from bridge.danger import _room_kinds, _sender_controls_room
-from bridge.domain_bots import forget_room, room_bot
+from bridge.domain_bots import bot_for_user, forget_room, record_room, room_bot
 from bridge.global_profile_sync import (
     SYNCED_FIELDS,
     Applied,
@@ -66,11 +68,12 @@ MAX_NAME_LENGTH = 64
 MAX_BIO_LENGTH = 256
 
 
-def link_bot(config: Any) -> str:
-    """The bot the page invites into a room to be adopted: the one that runs
-    every Profile Room, also for users of an additional domain (whose own
-    bot only has their bot DM and the rooms they invite it to)."""
-    return bot_mxid(config)
+async def link_bot(app: FastAPI, user: str) -> str:
+    """The bot the page invites into a room ``user`` adopts, and that runs
+    it from then on: the one that runs the Profile Room the bridge would
+    make for them (their domain bot when they have one, else the primary
+    bot)."""
+    return await bot_for_user(app, user)
 
 
 class BadRequest(ValueError):
@@ -193,12 +196,11 @@ async def _identity_problem(app: FastAPI, user: str, wanted: NewProfile) -> tupl
     return None, label
 
 
-async def _room_problem(request: Request, room_id: str) -> str | None:
-    """What can be said about a room before the bot is in it."""
+async def _room_problem(request: Request, room_id: str, bot: str) -> str | None:
+    """What can be said about a room before ``bot`` is in it."""
     app = request.app
     if await _room_kinds(request, room_id):
         return "That room is already used by the bridge for something else, so it can't become your Profile Room."
-    bot = link_bot(app.state.config)
     try:
         membership = (await app.state.synapse.get_room_state(room_id, "m.room.member", bot, as_user_id=bot)) or {}
     except SynapseError:
@@ -208,12 +210,11 @@ async def _room_problem(request: Request, room_id: str) -> str | None:
     return None
 
 
-async def _eligibility_problem(request: Request, user: str, room_id: str) -> str | None:
-    """With the bot joined: whether the room may become ``user``'s Profile
+async def _eligibility_problem(request: Request, user: str, room_id: str, bot: str) -> str | None:
+    """With ``bot`` joined: whether the room may become ``user``'s Profile
     Room. Read from the room itself, never from the page."""
     app = request.app
     synapse = app.state.synapse
-    bot = link_bot(app.state.config)
     try:
         create = await synapse.get_room_state(room_id, "m.room.create", as_user_id=bot) or {}
         marked = await synapse.get_room_state(room_id, SOCIAL_PROFILE_USER_ID_STATE_TYPE, as_user_id=bot) or {}
@@ -231,7 +232,7 @@ async def _eligibility_problem(request: Request, user: str, room_id: str) -> str
         return "That room is encrypted, so I couldn't read what you post in it."
     if not await _sender_controls_room(request, room_id, user):
         return "You need enough power in that room to change its name."
-    return await _room_problem(request, room_id)
+    return await _room_problem(request, room_id, bot)
 
 
 # creating
@@ -247,14 +248,40 @@ async def _create_identity(app: FastAPI, user: str, label: str) -> tuple[Account
         return None, "Couldn't register your identity just now. Please try again in a minute."
 
 
-async def _leave(app: FastAPI, request: Request, room_id: str) -> None:
-    """Leave a room the bot only joined to adopt it."""
+async def _leave(app: FastAPI, request: Request, room_id: str, bot: str) -> None:
+    """Leave a room ``bot`` only joined to adopt it."""
     if await _room_kinds(request, room_id):
         return  # the bridge uses it for something already: stay
+    if bot != bot_mxid(app.state.config):
+        await forget_room(app, room_id)
     try:
-        await app.state.synapse.leave_room(room_id, as_user_id=link_bot(app.state.config))
+        await app.state.synapse.leave_room(room_id, as_user_id=bot)
     except SynapseError:
         logger.info("Could not leave %s again", room_id, exc_info=True)
+
+
+async def _primary_bot_joined(app: FastAPI, room_id: str) -> bool:
+    """Whether the primary bot is in ``room_id`` (a room no domain bot is
+    recorded for: otherwise asking as the primary bot asks as that bot)."""
+    if room_bot(app, room_id) is not None:
+        return False
+    bot = bot_mxid(app.state.config)
+    try:
+        member = await app.state.synapse.get_room_state(room_id, "m.room.member", bot, as_user_id=bot)
+    except SynapseError:
+        return False  # not in it: the room can't be read
+    return (member or {}).get("membership") == "join"
+
+
+async def _adopting_bot(app: FastAPI, user: str, room_id: str) -> str:
+    """The bot that adopts ``room_id`` for ``user``: ``link_bot``, unless the
+    primary bot is in the room already, which then stays the bot there (as
+    when a domain bot is invited where the primary bot is,
+    ``bridge.appservice_routes``)."""
+    bot = await link_bot(app, user)
+    if bot != bot_mxid(app.state.config) and room_bot(app, room_id) != bot and await _primary_bot_joined(app, room_id):
+        return bot_mxid(app.state.config)
+    return bot
 
 
 async def _finish_setup(app: FastAPI, account: Account) -> None:
@@ -293,7 +320,7 @@ async def new_profile(request: Request, user: str, wanted: NewProfile) -> dict[s
     app = request.app
     problem, label = await _identity_problem(app, user, wanted)
     if problem is None and wanted.room_id:
-        problem = await _room_problem(request, wanted.room_id)
+        problem = await _room_problem(request, wanted.room_id, await link_bot(app, user))
     if problem is not None or label is None:
         return _answer(False, problem or "That can't be created.")
     if wanted.dry_run:
@@ -350,24 +377,33 @@ async def _create(request: Request, user: str, wanted: NewProfile, label: str) -
 async def _adopt(request: Request, user: str, wanted: NewProfile, label: str) -> dict[str, Any]:
     app = request.app
     room_id = wanted.room_id
-    bot = link_bot(app.state.config)
-    if room_bot(app, room_id):
-        # An additional domain's bot is in it for the user: the primary bot
-        # takes over, as on its own invite (bridge.appservice_routes).
-        await forget_room(app, room_id)
+    bot = await _adopting_bot(app, user, room_id)
+    primary = bot == bot_mxid(app.state.config)
+    if primary:
+        if room_bot(app, room_id):
+            # An additional domain's bot is in it: the primary bot takes
+            # over, as on its own invite (bridge.appservice_routes).
+            await forget_room(app, room_id)
+    else:
+        # The user's domain bot runs it from now on, as it runs the Profile
+        # Room the bridge makes for them: what is done there "as the bot"
+        # is done as it. (Its invite may have recorded it already.)
+        await record_room(app, room_id, bot)
     try:
         await app.state.synapse.join_room(room_id, as_user_id=bot)
     except SynapseError:
         logger.info("Could not join %s to adopt it", room_id, exc_info=True)
+        if not primary:
+            await forget_room(app, room_id)
         return _answer(False, f"I couldn't join that room. Invite {bot} to it first.")
-    problem = await _eligibility_problem(request, user, room_id)
+    problem = await _eligibility_problem(request, user, room_id, bot)
     account = None
     if problem is None:
         account, problem = await _create_identity(app, user, label)
         if account is not None and account.profile_room_id:
             problem, account = f"You already have {app.state.pds.handle_of(account)}, with its Profile Room.", None
     if account is None:
-        await _leave(app, request, room_id)
+        await _leave(app, request, room_id, bot)
         return _answer(False, problem or "That room can't become your Profile Room.")
 
     account = await bind_profile_room(app, account, room_id)
