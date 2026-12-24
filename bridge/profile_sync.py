@@ -130,4 +130,4 @@ async def sync_profile_record(app: FastAPI, account: Account) -> None:
     )
     record = await profile_record_from_room(synapse, source, as_user_id=bot)
     await app.state.pds.put_record(account.did, PROFILE_COLLECTION, PROFILE_RKEY, record, source=source)
-    await send_bridge_info(app, room_id=account.profile_room_id, did=account.did)
+    await send_bridge_info(app, room_id=account.profile_room_id, did=account.did, tidy=True)

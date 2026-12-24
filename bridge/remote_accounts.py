@@ -413,7 +413,7 @@ async def refresh_remote_account(app: FastAPI, remote: RemoteAccount, identity: 
     label, _, avatar_mxc, profile = await _apply_profile(app, identity, updated.ghost_user_id, updated.room_id)
     await _apply_banner(app, identity, updated.ghost_user_id, updated.room_id, profile)
     await apply_pinned_post(app, updated, profile)
-    await send_bridge_info(app, room_id=updated.room_id, did=identity.did)
+    await send_bridge_info(app, room_id=updated.room_id, did=identity.did, tidy=True)
     return updated
 
 

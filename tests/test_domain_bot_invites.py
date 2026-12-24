@@ -590,3 +590,13 @@ def test_lazy_resync_failures_are_logged_not_raised(env):
         await _drain(env.app)
 
     run(scenario())
+
+
+def test_bridge_info_drops_old_channel_names_only_on_a_profile_change() -> None:
+    from bridge.bridge_info import _same
+
+    content = {"bridgebot": "@bsky:example.org", "creator": "@bsky:example.org",
+               "protocol": {"id": "atproto", "displayname": "AT Protocol"}, "channel": {"id": "did:plc:abc"}}
+    old = {**content, "channel": {"id": "did:plc:abc", "displayname": "q", "avatar_url": "mxc://example.org/a"}}
+    assert _same(old, content) and _same(content, content)
+    assert not _same(old, content, tidy=True) and _same(content, content, tidy=True)
