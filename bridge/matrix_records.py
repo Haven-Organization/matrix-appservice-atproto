@@ -65,6 +65,10 @@ v6 is every new card (``repost_card_record_v6``): v5, but the reposted
 text leaves out a last line that is only its own link to the post it
 quotes in turn (older Nostr bridge copies kept that as a trailing "post"
 link, which the card's heading already covers). Kept: as in v5.
+v7 is every new card (``repost_card_record_v7``): v6, but reposted text
+that is only a Matrix permalink is left out. A repost of a boost carries
+the boost card's body, which is just its link to the boosted post (a
+Haven repost record copies it into ``social.body``). Kept: as in v6.
 
 Profiles: v1 is the original. v2 adds ``pinned``, the post pinned in the
 Profile Room (``{"event_id", "ref"}``, ``ref`` a strong reference to it);
@@ -787,6 +791,33 @@ def repost_card_record_v6(
     return _repost_card_v5(event, media=media, link=link, quoted_of=quoted_post_text_v2, text_of=repost_card_text_v3)
 
 
+_MATRIX_PERMALINK_ONLY_RE = re.compile(r"\s*(?:https://matrix\.to/#/|matrix:)\S+\s*")
+
+
+def _without_bare_permalink(said: str) -> str:
+    """``said``, or "" when it is only a Matrix permalink."""
+    return "" if said and _MATRIX_PERMALINK_ONLY_RE.fullmatch(said) else said
+
+
+def quoted_post_text_v3(content: dict[str, Any]) -> str:
+    """``quoted_post_text_v2``, but never only a Matrix permalink."""
+    return _without_bare_permalink(quoted_post_text_v2(content))
+
+
+def repost_card_text_v4(content: dict[str, Any]) -> str:
+    """``repost_card_text_v3``, but never only a Matrix permalink."""
+    return _without_bare_permalink(repost_card_text_v3(content))
+
+
+def repost_card_record_v7(
+    event: dict[str, Any], *, media: dict[str, Any] | None = None, link: str | None = None
+) -> dict[str, Any] | None:
+    """v6, but reposted text that is only a Matrix permalink (a boost
+    card's body) is left out (``quoted_post_text_v3``,
+    ``repost_card_text_v4``)."""
+    return _repost_card_v5(event, media=media, link=link, quoted_of=quoted_post_text_v3, text_of=repost_card_text_v4)
+
+
 def _repost_card_v5(
     event: dict[str, Any], *, media: dict[str, Any] | None, link: str | None, quoted_of: Any, text_of: Any
 ) -> dict[str, Any] | None:
@@ -1197,16 +1228,16 @@ def register_matrix_sources(sources: RecordSources, synapse: SynapseClient, *, b
         )
 
     async def rebuild_repost_card(source: dict[str, Any]) -> Any:
-        if source.get("v") not in (1, 2, 3, 4, 5, 6):
+        if source.get("v") not in (1, 2, 3, 4, 5, 6, 7):
             raise ValueError(f"Unknown matrix_repost_card version {source.get('v')!r}")
         event = await fetch_event(source)
         if event is None:
             return None
-        if source["v"] in (2, 3, 4, 5, 6):
+        if source["v"] in (2, 3, 4, 5, 6, 7):
             media = lexjson.from_json(source["media"]) if "media" in source else None
             build = {
                 2: repost_card_record_v2, 3: repost_card_record_v3, 4: repost_card_record_v4,
-                5: repost_card_record_v5, 6: repost_card_record_v6,
+                5: repost_card_record_v5, 6: repost_card_record_v6, 7: repost_card_record_v7,
             }[source["v"]]
             return build(event, media=media, link=source.get("link"))
         thumb = lexjson.from_json(source["thumb"]) if "thumb" in source else None

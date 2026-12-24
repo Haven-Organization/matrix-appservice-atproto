@@ -18,7 +18,7 @@ owner allowed to post as the room's identity (``bridge.posters``):
   saying what the poster wrote, with the quote's own attachment;
 - otherwise a post of the owner's, as the Nostr bridge's: "🔁 reposted
   X's post:", the post's text, and "RT: <link>" to the original as the
-  last line (``repost_card_record_v6``), led by what the poster wrote
+  last line (``repost_card_record_v7``), led by what the poster wrote
   for a quote. An image or video Bluesky can
   show, from the card or the post it reposts, is embedded; without one, a
   link card to the original. A card made through a bridge's widget is
@@ -47,7 +47,7 @@ from bridge.interactions import has_record_of
 from bridge.matrix_records import (
     POST_COLLECTION,
     external_url,
-    repost_card_record_v6,
+    repost_card_record_v7,
     repost_card_source,
     repost_relation,
 )
@@ -167,8 +167,8 @@ async def maybe_publish_repost_card(request: Request, event: dict) -> bool:
         message = await _media_message(request, event, relation)
         if message is not None:
             media = await _build_embed(request, account, message, native_only=True)
-        record = repost_card_record_v6(event, media=media, link=kept_link)
-        source = repost_card_source(room_id, event_id, media=media, link=kept_link, v=6)
+        record = repost_card_record_v7(event, media=media, link=kept_link)
+        source = repost_card_source(room_id, event_id, media=media, link=kept_link, v=7)
         if record is None:
             logger.info("Repost card %s has nothing to show (no address, media or text); not published", event_id)
             return True

@@ -25,6 +25,7 @@ from bridge.matrix_records import (
     repost_card_record_v4,
     repost_card_record_v5,
     repost_card_record_v6,
+    repost_card_record_v7,
 )
 from bridge.msc4501_records import NONE, classify
 from bridge.post_mirroring import REPOST_COLLECTION
@@ -285,7 +286,7 @@ def test_quote_of_another_network_leads_the_card_with_the_caption(rec):
     for facet in record["facets"]:
         index = facet["index"]
         assert record["text"].encode()[index["byteStart"]:index["byteEnd"]].decode() == facet["features"][0]["uri"]
-    assert json.loads(rec.records(quote)[0].source)["v"] == 6
+    assert json.loads(rec.records(quote)[0].source)["v"] == 7
 
 
 def test_chat_is_never_posted(rec):
@@ -350,6 +351,25 @@ def test_v6_leaves_out_the_quoted_posts_own_link_to_what_it_quotes():
     record = repost_card_record_v6({"content": plain, "origin_server_ts": 0}, link=AP_LINK)
     assert record["text"] == f"🔁 reposted Bob's post:\n\nmy opinion\n\nRT: {AP_LINK}"
 
+
+
+def test_a_repost_of_a_boost_never_says_only_its_matrix_link():
+    """A Haven repost of a fediverse boost card: the card's body (and so
+    the record's ``social.body``) is only its matrix.to link to the
+    boosted post, which is no text of anyone's."""
+    permalink = "https://matrix.to/#/!v:example.org/$boosted?via=example.org"
+    content = {
+        "msgtype": "m.video", "body": "https://matrix.to/#/!g:example.org/$boost", "filename": "a.mp4",
+        "external_url": AP_LINK, SB: permalink,
+        REL: {"rel_type": "org.matrix.msc4501.social.repost", "room_id": "!g:example.org", "event_id": "$boost",
+              "displayname": "Gary", "content_inline": True},
+    }
+    event = {"content": content, "origin_server_ts": 0}
+    assert "matrix.to" in repost_card_record_v6(event, link=AP_LINK)["text"]
+    assert repost_card_record_v7(event, link=AP_LINK)["text"] == f"🔁 reposted Gary's post:\n\nRT: {AP_LINK}"
+    # Words around a permalink are words.
+    content[SB] = f"look {permalink}"
+    assert "look" in repost_card_record_v7(event, link=AP_LINK)["text"]
 
 # -- cross-posted replies --------------------------------------------------------------------
 
@@ -509,7 +529,7 @@ def test_editing_a_quote_of_another_network_updates_its_card(rec):
     assert second["text"] == f"second take\n\n🔁 reposted Bob's post:\n\n{ORIGINAL_TEXT}\n\nRT: {AP_LINK}"
     [row] = rec.records(quote)
     source = json.loads(row.source)
-    assert (source["kind"], source["v"]) == ("matrix_repost_card", 6)
+    assert (source["kind"], source["v"]) == ("matrix_repost_card", 7)
 
 
 def test_a_plain_repost_is_not_edited(rec):
