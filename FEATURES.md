@@ -151,5 +151,5 @@ Rooms and events follow MSC4501 ("Rooms as Social Media Pages") the same way mat
 | `msc4144_per_message_profiles` | on | The repost/quote card the bot leaves in your Profile Room carries an MSC4144 per-message profile, so it shows as yours. |
 | `use_msc4501_post_event_type` | off | Mirrored posts are sent as `org.matrix.msc4501.social.post` instead of `m.room.message`. Clients that don't know the type show nothing. |
 | `set_msc4501_profile_room` | off | Each ghost's Matrix profile points at its room. Needs MSC4133 on the homeserver. |
-| `msc4503_external_handle` | off | Records each ghost's real Bluesky handle: `profile`, `events` or `both`. |
+| `msc4607_profile_connections` | off | Each ghost's Matrix profile lists its Bluesky account (MSC4462/MSC4607 connections), and the bot vouches for it in the ghost's room. New ghosts and handle changes only; `]refresh` cuts an existing ghost over. Needs MSC4133 on the homeserver. |
 | `use_msc4069_inhibit_propagation` | off | A ghost's new name and avatar reach each room in one member event (needs MSC4069 on the homeserver). |

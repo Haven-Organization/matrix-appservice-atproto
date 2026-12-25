@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from bridge.bridge_info import PROTOCOL_ID
+
 # Room type of every room the bridge creates to represent a profile: a
 # local user's Profile Room and a remote account's Remote User Room. A
 # room's type can't be changed after creation.
@@ -57,8 +59,19 @@ POSTED_ELSEWHERE_FIELD = "software.haven.posted_elsewhere"
 SOCIAL_POST_EVENT_TYPE = "org.matrix.msc4501.social.post"
 
 # MSC4503 (External Protocol Handles): a ghost's real handle on the other
-# network, which neither its display name nor its MXID carries.
+# network. No longer written (MSC4607 connections replace it); ghosts that
+# have it keep it, as clients still read it.
 EXTERNAL_HANDLE_FIELD = "org.matrix.msc4503.external_handle"
+
+# MSC4462 (Links in Profile) under its unstable MSC4133 key, with the
+# MSC4607 additions: where a ghost's account lives on the other network.
+CONNECTIONS_FIELD = "fyi.cisnt.connections"
+MSC4607_PREFIX = "org.matrix.msc4607."
+# Room state the bridge bot sends in a ghost's room (state_key: the ghost)
+# holding the same connections, so a client can trust them as the bridge's.
+VERIFIED_CONNECTIONS_EVENT = "software.haven.verified_connections"
+# MSC4607 caps a connection's value at 200 characters.
+_CONNECTION_VALUE_MAX = 200
 
 # MSC4221 (Room Banners), under that proposal's own unstable name. Content
 # mirrors m.room.avatar's: {"url": "mxc://..."}.
@@ -112,11 +125,20 @@ def social_relates_to(
     return value
 
 
-def external_handle_value(config: Any, *, handle: str) -> dict:
-    protocol: dict[str, Any] = {"id": "atproto", "displayname": "Bluesky"}
+def profile_connections(config: Any, *, handle: str | None, did: str) -> list[dict]:
+    """The ``CONNECTIONS_FIELD`` value for a ghost: its one Bluesky
+    account, as an https link (MSC4462 clients hide other schemes) and its
+    handle, or its DID when it has no valid handle."""
+    valid = bool(handle) and handle != "handle.invalid"
+    connection: dict[str, Any] = {
+        "description": "Bluesky",
+        "uri": f"https://bsky.app/profile/{handle if valid else did}",
+        MSC4607_PREFIX + "platform": PROTOCOL_ID,
+    }
     if config.appservice.bot_avatar_mxc:
-        protocol["avatar_url"] = config.appservice.bot_avatar_mxc
-    return {"handle": f"@{handle}", "protocol": protocol, "url": f"https://bsky.app/profile/{handle}"}
+        connection[MSC4607_PREFIX + "icon"] = config.appservice.bot_avatar_mxc
+    connection[MSC4607_PREFIX + "value"] = (f"@{handle}" if valid else did)[:_CONNECTION_VALUE_MAX]
+    return [connection]
 
 
 # Haven's mark on a message sent in a Profile Room's chat: the sender

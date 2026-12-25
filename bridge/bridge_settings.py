@@ -276,7 +276,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.msc4144_per_message_profiles", "bridge", "msc4144_per_message_profiles", "MSC4144 per-message profiles", "Give a message the bot sends on a user's behalf that user's name and avatar, so it reads as their own action."),
         _bool_field("bridge.chat_rooms_as_dms", "bridge", "chat_rooms_as_dms", "Chat rooms as DMs", "Create chat rooms as Matrix direct messages. Only turn on where DMs aren't encrypted by default: the bridge can't read an encrypted room."),
         _bool_field("bridge.set_msc4501_profile_room", "bridge", "set_msc4501_profile_room", "Set MSC4501 profile room", "Set org.matrix.msc4501.social.profile_room on every ghost's profile. Needs MSC4133 on the homeserver; existing ghosts are updated right away."),
-        _enum_field("bridge.msc4503_external_handle", "bridge", "msc4503_external_handle", "MSC4503 external handle", "Where a ghost's real handle is recorded: \"profile\" (needs MSC4133), \"events\", \"both\" or \"off\".", ("off", "profile", "events", "both")),
+        _bool_field("bridge.msc4607_profile_connections", "bridge", "msc4607_profile_connections", "MSC4607 profile connections", "Set each ghost's MSC4462/MSC4607 profile connections (its Bluesky handle and link) and vouch for them in its room. Needs MSC4133 on the homeserver. New ghosts and handle changes only: existing ghosts get it from ]refresh."),
         _bool_field("bridge.use_msc4069_inhibit_propagation", "bridge", "use_msc4069_inhibit_propagation", "MSC4069 profile updates", "When a ghost's name and avatar change together, send one member event per room instead of two. Needs MSC4069 on the homeserver (experimental in Synapse)."),
         _bool_field("bridge.use_msc4589_formatted_displayname", "bridge", "use_msc4589_formatted_displayname", "MSC4589 formatted display names", "Show an author's formatted display name (draft MSC4589), custom emoji as images, in the header line of reposts, quotes and replies. Clients that drop inline images, such as Element X, then show the name without its emoji."),
         _enum_field("bridge.ghost_room_join_rule", "bridge", "ghost_room_join_rule", "Remote User Room join rule", "Join rule of a Remote User Room. Existing rooms are updated right away.", _JOIN_RULES),
@@ -454,7 +454,6 @@ _ROOM_SETTING_KEYS = frozenset({
     "bridge.local_profile_room_join_rule",
     "bridge.world_readable_remote_rooms",
     "bridge.set_msc4501_profile_room",
-    "bridge.msc4503_external_handle",
 })
 _HANDLE_KEYS = frozenset({"handles.reserved", "handles.allowed", "handles.verify_routing", "atproto.relays"})
 _BOT_PROFILE_KEYS = frozenset({"appservice.bot_display_name", "appservice.bot_avatar_mxc"})

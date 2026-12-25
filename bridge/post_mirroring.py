@@ -53,13 +53,11 @@ from bridge.backstage_space import ensure_ghost_access
 from bridge.ghost_ids import ghost_user_id
 from bridge.matrix_records import POST_COLLECTION
 from bridge.msc4501 import (
-    EXTERNAL_HANDLE_FIELD,
     SOCIAL_BODY_FIELD,
     SOCIAL_FORMATTED_BODY_FIELD,
     SOCIAL_REL_TYPE_REPLY,
     SOCIAL_REL_TYPE_REPOST,
     SOCIAL_RELATES_TO_FIELD,
-    external_handle_value,
     mirrored_post_event_type,
     social_relates_to,
     strip_social_body_for_post_event_type,
@@ -302,8 +300,6 @@ async def _send_post(
     embed = record.get("embed")
     # Fields every event of this post carries.
     common: dict[str, Any] = {"external_url": permalink, **(extra_fields or {})}
-    if config.bridge.msc4503_external_handle in ("events", "both"):
-        common[EXTERNAL_HANDLE_FIELD] = external_handle_value(config, handle=handle)
 
     text = str(record.get("text") or "")
     plain_lines = [header[0]] if header else []
@@ -844,8 +840,6 @@ async def mirror_repost(app: FastAPI, remote: RemoteAccount, rkey: str, record: 
         if text:
             content[SOCIAL_BODY_FIELD] = text
             content[SOCIAL_FORMATTED_BODY_FIELD] = inner_html
-    if config.bridge.msc4503_external_handle in ("events", "both"):
-        content[EXTERNAL_HANDLE_FIELD] = external_handle_value(config, handle=remote.handle)
     # Shown at the time of the repost, not of the original post.
     ts = _timestamp_ms({"createdAt": record.get("createdAt")})
     repost_event_type = mirrored_post_event_type(config)

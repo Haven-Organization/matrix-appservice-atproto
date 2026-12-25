@@ -360,7 +360,8 @@ With `domain <domain>` (the bridge's `bridge.domain` or one of its `bridge.addit
 - The ghost's handle, display name and avatar.
 - The room's name, avatar, topic (bio) and banner.
 - The room's MSC4501 owner (`org.matrix.msc4501.social.profile_user_id`).
-- The ghost's MSC4501 profile room and MSC4503 handle profile fields, brought into line with `bridge.set_msc4501_profile_room` and `bridge.msc4503_external_handle` either way: set if the setting wants them, removed if it no longer does.
+- The ghost's MSC4501 profile room field, brought into line with `bridge.set_msc4501_profile_room` either way: set if the setting wants it, removed if it no longer does.
+- With `bridge.msc4607_profile_connections`, the ghost's profile connections and the room's `software.haven.verified_connections` state.
 - The room's join rule and history visibility, brought into line with `bridge.ghost_room_join_rule` and `bridge.world_readable_remote_rooms`.
 
 **Who can run it:** Server admins only (`bridge.admins`, or a Synapse server admin if `synapse.admin_token` is set), as in matrix-appservice-activitypub.

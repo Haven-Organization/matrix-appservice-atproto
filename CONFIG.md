@@ -314,11 +314,11 @@ How long a 🔁 reaction waits before it reposts. MSC4501 clients react 🔁 to 
 
 Point each ghost's Matrix profile at its room (`org.matrix.msc4501.social.profile_room`). Needs MSC4133 (Extensible Profiles) on the homeserver; in Synapse, `experimental_features.msc4133_enabled: true`.
 
-#### `bridge.msc4503_external_handle`
+#### `bridge.msc4607_profile_connections`
 
-**Default:** `off`. One of `off`, `profile`, `events`, `both`.
+**Default:** `false`
 
-Where each ghost's real Bluesky handle is recorded (MSC4503): as a field on its Matrix profile (`profile`, same homeserver requirement as above), as a snapshot on every event it sends (`events`), or `both`.
+Set each ghost's profile connections (MSC4462 with the MSC4607 additions, profile field `fyi.cisnt.connections`): one entry with its Bluesky handle, a `https://bsky.app/profile/...` link, the `atproto` platform and the bot's avatar as the icon. Same homeserver requirement as above. The bot also sends `software.haven.verified_connections` state in the ghost's room (state key: the ghost), content `{"connections": [...]}` with the same entries, so a client can show them as vouched for by the bridge. They are set when a ghost or its room is made and when its handle changes, never in the background: a ghost from before the setting was turned on gets them when an admin runs `]refresh` on it. Turning it off removes nothing. This replaces `bridge.msc4503_external_handle`, which is gone: an old value is ignored, and an MSC4503 field already on a ghost is left in place.
 
 #### `bridge.use_msc4069_inhibit_propagation`
 
@@ -578,4 +578,4 @@ The widget's Admin, Settings page lists every setting with its current value and
 
 Not editable there, only in `config.yaml`: secrets (tokens, passwords, the Postgres DSN, whose values are never shown), deployment settings (`bridge.domain`, `public_base_url`, listen address, `internal_base_url`, `synapse.*`, `appservice.registration_path`, `id`, `user_prefix`, `bot_localpart`, `storage.*`, the PLC directory, AppView and chat service addresses), settings read only at startup (`atproto.jetstream_urls`, `logging.level`), and privilege settings (`bridge.admins`, `bridge.allow_db_setting_overrides`, `synapse.admin_token`).
 
-Changing the room access settings or `set_msc4501_profile_room`/`msc4503_external_handle` updates every existing room in the background, as a restart would. The two invite levels are the exception: an existing room the bridge made follows them the next time someone joins or leaves it. Turning on `backstage_space_enabled` adds the additional domains' bots to the backstage space. Changing `chat_poll_seconds` or `chat_allow_incoming` republishes every account's chat declaration. The bot's name and avatar, the handle rules and the relays are applied right away.
+Changing the room access settings or `set_msc4501_profile_room` updates every existing room in the background, as a restart would. The two invite levels are the exception: an existing room the bridge made follows them the next time someone joins or leaves it. Turning on `backstage_space_enabled` adds the additional domains' bots to the backstage space. Changing `chat_poll_seconds` or `chat_allow_incoming` republishes every account's chat declaration. The bot's name and avatar, the handle rules and the relays are applied right away.

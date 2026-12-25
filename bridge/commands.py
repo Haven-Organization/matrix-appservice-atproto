@@ -57,6 +57,7 @@ from bridge.remote_accounts import (
     backfill,
     backfill_thread,
     ensure_remote_account,
+    apply_profile_connections,
     refresh_remote_account,
     sync_remote_settings,
 )
@@ -1450,4 +1451,5 @@ async def _handle_refresh(request: Request, *, sender: str, room_id: str, argume
         return
     remote = await refresh_remote_account(app, remote, identity)
     await sync_remote_settings(app, remote)
+    await apply_profile_connections(app, remote.ghost_user_id, remote.room_id, handle=remote.handle, did=remote.did)
     await notice(request, room_id, f"Refreshed @{remote.handle}.")

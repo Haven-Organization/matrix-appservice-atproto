@@ -33,13 +33,14 @@ from bridge.bridge_info import send_bridge_info
 from bridge.ghost_ids import did_for_ghost, ghost_user_id
 from bridge.matrix_records import POST_COLLECTION, PROFILE_COLLECTION, PROFILE_RKEY
 from bridge.msc4501 import (
-    EXTERNAL_HANDLE_FIELD,
+    CONNECTIONS_FIELD,
     PROFILE_BANNER_STATE_TYPE,
     SOCIAL_PROFILE_ROOM_FIELD,
     SOCIAL_PROFILE_ROOM_TYPE,
     SOCIAL_PROFILE_USER_ID_POWER_LEVEL,
     SOCIAL_PROFILE_USER_ID_STATE_TYPE,
-    external_handle_value,
+    VERIFIED_CONNECTIONS_EVENT,
+    profile_connections,
 )
 from bridge.post_mirroring import REPOST_COLLECTION, import_post, mirror_post, mirror_repost
 from bridge.repository import RemoteAccount
@@ -117,8 +118,6 @@ async def _apply_profile(
     """Set the ghost's (and, given a room, the room's) name, avatar and
     topic from the remote profile, where they differ. Returns the label,
     bio and avatar mxc used, and the profile record itself."""
-    synapse = app.state.synapse
-    config = app.state.config
     response = await get_record(app.state.http_client, identity.pds, identity.did, PROFILE_COLLECTION, PROFILE_RKEY)
     value = (response or {}).get("value") or {}
     display = str(value.get("displayName") or "").strip()
@@ -138,14 +137,44 @@ async def _apply_profile(
                 await _converge_state(app, room_id, _ROOM_AVATAR_STATE, "url", avatar_mxc, keep=False)
     except SynapseError:
         logger.warning("Could not fully apply the profile of %s", identity.did, exc_info=True)
-    if config.bridge.msc4503_external_handle in ("profile", "both"):
-        try:
-            await synapse.set_profile_field(
-                ghost, EXTERNAL_HANDLE_FIELD, external_handle_value(config, handle=identity.handle)
-            )
-        except SynapseError:
-            logger.info("Could not set %s for %s", EXTERNAL_HANDLE_FIELD, ghost, exc_info=True)
     return label, description, avatar_mxc, value
+
+
+async def apply_profile_connections(
+    app: FastAPI, ghost: str, room_id: str | None, *, handle: str | None, did: str
+) -> None:
+    """With ``bridge.msc4607_profile_connections``, set the ghost's
+    MSC4462/MSC4607 connections profile field and, given its room, the
+    bot's ``VERIFIED_CONNECTIONS_EVENT`` there, where either differs.
+    Called only when a ghost or its room is made, when its handle changes
+    and from ]refresh, so ghosts that existed before the setting was
+    turned on keep what they had until an admin refreshes them. Ghosts
+    only. Off, nothing is set or cleared. Best-effort."""
+    config = app.state.config
+    if not getattr(config.bridge, "msc4607_profile_connections", False):
+        return
+    synapse = app.state.synapse
+    connections = profile_connections(config, handle=handle, did=did)
+    try:
+        profile = await synapse.get_profile(ghost)
+    except SynapseError:
+        profile = {}
+    if profile.get(CONNECTIONS_FIELD) != connections:
+        try:
+            await synapse.set_profile_field(ghost, CONNECTIONS_FIELD, connections)
+        except SynapseError:
+            logger.info("Could not set %s for %s", CONNECTIONS_FIELD, ghost, exc_info=True)
+    if room_id is None:
+        return
+    content = {"connections": connections}
+    try:
+        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, ghost, as_user_id=_bot(app))
+        if current != content:
+            await synapse.send_state_event(
+                room_id, VERIFIED_CONNECTIONS_EVENT, content, state_key=ghost, as_user_id=_bot(app)
+            )
+    except SynapseError:
+        logger.info("Could not set %s in %s", VERIFIED_CONNECTIONS_EVENT, room_id, exc_info=True)
 
 
 async def _apply_banner(app: FastAPI, identity: RemoteIdentity, ghost: str, room_id: str, profile: dict) -> None:
@@ -269,10 +298,11 @@ async def _converge_join_rule(app: FastAPI, room_id: str, wanted: str) -> None:
 async def sync_remote_settings(app: FastAPI, remote: RemoteAccount) -> None:
     """Bring an account's ghost and Remote User Room into line with the
     current settings, either way: the room's MSC4501 owner, join rule and
-    history visibility, and the ghost's MSC4501 profile room and MSC4503
-    handle profile fields -- set where a setting wants them, removed where
-    it no longer does. Only what differs is written; each piece is
-    best-effort."""
+    history visibility, and the ghost's MSC4501 profile room field (set
+    where the setting wants it, removed where it no longer does). Only
+    what differs is written; each piece is best-effort. An MSC4503 handle
+    field left by older versions stays, as clients still read it. MSC4607
+    connections are not part of this (see ``apply_profile_connections``)."""
     config = app.state.config
     synapse = app.state.synapse
     ghost, room_id = remote.ghost_user_id, remote.room_id
@@ -284,11 +314,6 @@ async def sync_remote_settings(app: FastAPI, remote: RemoteAccount) -> None:
     wanted: dict[str, Any] = {
         SOCIAL_PROFILE_ROOM_FIELD: (
             {"room_id": room_id, "via": [config.synapse.server_name]} if config.bridge.set_msc4501_profile_room else None
-        ),
-        EXTERNAL_HANDLE_FIELD: (
-            external_handle_value(config, handle=remote.handle)
-            if config.bridge.msc4503_external_handle in ("profile", "both")
-            else None
         ),
     }
     try:
@@ -326,12 +351,16 @@ async def ensure_ghost(app: FastAPI, identity: RemoteIdentity) -> tuple[str, str
     name and avatar. Returns the ghost's user ID, then the label, bio,
     avatar mxc and profile record it was given."""
     ghost = ghost_user_id(app, identity.did)
+    created = True
     try:
         await app.state.synapse.register_appservice_user(ghost[1:].split(":", 1)[0])
     except SynapseError as exc:
         if exc.errcode != "M_USER_IN_USE":
             raise
+        created = False
     label, description, avatar_mxc, profile = await _apply_profile(app, identity, ghost, None)
+    if created:
+        await apply_profile_connections(app, ghost, None, handle=identity.handle, did=identity.did)
     return ghost, label, description, avatar_mxc, profile
 
 
@@ -377,6 +406,7 @@ async def create_remote_room(
             await synapse.invite_user(room_id, ghost, as_user_id=_bot(app))
         await synapse.join_room(room_id, as_user_id=ghost)
     await _mark_profile_room(app, ghost, room_id)
+    await apply_profile_connections(app, ghost, room_id, handle=identity.handle, did=identity.did)
     await _apply_banner(app, identity, ghost, room_id, profile)
     await send_bridge_info(app, room_id=room_id, did=identity.did)
     return room_id
@@ -411,6 +441,10 @@ async def refresh_remote_account(app: FastAPI, remote: RemoteAccount, identity: 
     updated = RemoteAccount(identity.did, identity.handle, identity.pds, remote.ghost_user_id, remote.room_id)
     await app.state.repository.save_remote_account(updated)
     label, _, avatar_mxc, profile = await _apply_profile(app, identity, updated.ghost_user_id, updated.room_id)
+    if identity.handle != remote.handle:
+        await apply_profile_connections(
+            app, updated.ghost_user_id, updated.room_id, handle=identity.handle, did=identity.did
+        )
     await _apply_banner(app, identity, updated.ghost_user_id, updated.room_id, profile)
     await apply_pinned_post(app, updated, profile)
     await send_bridge_info(app, room_id=updated.room_id, did=identity.did, tidy=True)

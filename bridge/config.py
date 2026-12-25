@@ -132,11 +132,10 @@ class BridgeSection:
     # homeserver -- in Synapse, experimental_features.msc4133_enabled --
     # so off by default.
     set_msc4501_profile_room: bool = False
-    # Where a ghost's real handle (MSC4503) is recorded: "profile" (an
-    # MSC4133 profile field; same homeserver requirement as above),
-    # "events" (a snapshot on every event the ghost sends), "both", or
-    # "off" (default).
-    msc4503_external_handle: str = "off"
+    # Set each ghost's MSC4462/MSC4607 profile connections (its Bluesky
+    # handle and link, needs MSC4133) and have the bot vouch for them in
+    # its room with software.haven.verified_connections.
+    msc4607_profile_connections: bool = False
     # Change a ghost's name and avatar together with one member event per
     # room (MSC4069). Needs the homeserver's support: in Synapse,
     # experimental_features.msc4069_profile_inhibit_propagation.
@@ -538,12 +537,6 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     except KeyError as exc:
         raise ConfigError(f"Missing required top-level config section: {exc}") from exc
 
-    msc4503_external_handle = bridge_raw.get("msc4503_external_handle", "off")
-    if msc4503_external_handle not in ("off", "profile", "events", "both"):
-        raise ConfigError(
-            "bridge.msc4503_external_handle must be one of 'off', 'profile', 'events', 'both', "
-            f"got {msc4503_external_handle!r}"
-        )
     quote_import_policy = bridge_raw.get("quote_import_policy", "known")
     if quote_import_policy not in ("always", "known", "never"):
         raise ConfigError(
@@ -583,7 +576,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         video_conversion_max_mb=_video_conversion_max_mb(bridge_raw),
         chat_rooms_as_dms=bool(bridge_raw.get("chat_rooms_as_dms", False)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
-        msc4503_external_handle=msc4503_external_handle,
+        msc4607_profile_connections=bool(bridge_raw.get("msc4607_profile_connections", False)),
         use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),
         use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),
         ghost_room_join_rule=ghost_room_join_rule,
