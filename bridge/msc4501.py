@@ -67,9 +67,10 @@ EXTERNAL_HANDLE_FIELD = "org.matrix.msc4503.external_handle"
 # MSC4607 additions: where a ghost's account lives on the other network.
 CONNECTIONS_FIELD = "fyi.cisnt.connections"
 MSC4607_PREFIX = "org.matrix.msc4607."
-# Room state the bridge bot sends in a ghost's room (state_key: the ghost)
-# holding the same connections, so a client can trust them as the bridge's.
-VERIFIED_CONNECTIONS_EVENT = "software.haven.verified_connections"
+# Room state the bridge bot sends in a ghost's room (state_key: the
+# platform): its connection, keys flat beside "user_id", so a client can
+# trust it as the bridge's.
+VERIFIED_CONNECTION_EVENT = "software.haven.verified_connection"
 # MSC4607 caps a connection's value at 200 characters.
 _CONNECTION_VALUE_MAX = 200
 

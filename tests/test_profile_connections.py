@@ -1,5 +1,5 @@
 """MSC4462/MSC4607 profile connections on ghosts, and the bot's
-software.haven.verified_connections state that vouches for them. They
+software.haven.verified_connection state that vouches for them. They
 replace MSC4503's external handle, which is no longer written or cleared.
 
 Run with: python -m pytest tests
@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 from bridge.bridge_settings import build_effective_config, known_settings
 from bridge.config import load_config
-from bridge.msc4501 import CONNECTIONS_FIELD, EXTERNAL_HANDLE_FIELD, VERIFIED_CONNECTIONS_EVENT, profile_connections
+from bridge.msc4501 import CONNECTIONS_FIELD, EXTERNAL_HANDLE_FIELD, VERIFIED_CONNECTION_EVENT, profile_connections
 from bridge.remote_accounts import apply_profile_connections, sync_remote_settings
 from bridge.repository import RemoteAccount
 from bridge.synapse_client import SynapseError
@@ -131,7 +131,7 @@ def test_on_sets_field_and_bot_state_then_skips_when_equal(tmp_path) -> None:
     connections = profile_connections(config, handle="alice.example.org", did="did:plc:abc")
     assert synapse.set_fields == [(GHOST, CONNECTIONS_FIELD, connections)]
     bot = f"@{config.appservice.bot_localpart}:example.org"
-    assert synapse.sent == [(ROOM, VERIFIED_CONNECTIONS_EVENT, "atproto", {"user_id": GHOST, "connections": connections}, bot)]
+    assert synapse.sent == [(ROOM, VERIFIED_CONNECTION_EVENT, "atproto", {"user_id": GHOST, **connections[0]}, bot)]
     run()
     assert len(synapse.set_fields) == 1 and len(synapse.sent) == 1
 
@@ -156,7 +156,7 @@ def test_settings_resync_leaves_msc4503_alone_and_adds_no_connections(tmp_path) 
     assert all(key != EXTERNAL_HANDLE_FIELD for _, key, _ in synapse.set_fields)
     assert synapse.profile[EXTERNAL_HANDLE_FIELD] == old
     assert CONNECTIONS_FIELD not in synapse.profile
-    assert not any(event == VERIFIED_CONNECTIONS_EVENT for _, event, _, _, _ in synapse.sent)
+    assert not any(event == VERIFIED_CONNECTION_EVENT for _, event, _, _, _ in synapse.sent)
     assert "bridge.msc4607_profile_connections" not in remote_accounts_room_keys()
 
 
@@ -207,4 +207,4 @@ def test_a_profile_refresh_with_the_same_handle_leaves_connections_alone(tmp_pat
 def test_a_handle_change_updates_connections_and_the_bot_state(tmp_path, monkeypatch) -> None:
     synapse = _refresh(tmp_path, monkeypatch, old_handle="alice.example.org", new_handle="alice.example.com")
     assert synapse.profile[CONNECTIONS_FIELD][0]["org.matrix.msc4607.value"] == "@alice.example.com"
-    assert [(room, event, key) for room, event, key, _, _ in synapse.sent] == [(ROOM, VERIFIED_CONNECTIONS_EVENT, "atproto")]
+    assert [(room, event, key) for room, event, key, _, _ in synapse.sent] == [(ROOM, VERIFIED_CONNECTION_EVENT, "atproto")]

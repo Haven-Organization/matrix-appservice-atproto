@@ -39,7 +39,7 @@ from bridge.msc4501 import (
     SOCIAL_PROFILE_ROOM_TYPE,
     SOCIAL_PROFILE_USER_ID_POWER_LEVEL,
     SOCIAL_PROFILE_USER_ID_STATE_TYPE,
-    VERIFIED_CONNECTIONS_EVENT,
+    VERIFIED_CONNECTION_EVENT,
     profile_connections,
 )
 from bridge.post_mirroring import REPOST_COLLECTION, import_post, mirror_post, mirror_repost
@@ -145,7 +145,7 @@ async def apply_profile_connections(
 ) -> None:
     """With ``bridge.msc4607_profile_connections``, set the ghost's
     MSC4462/MSC4607 connections profile field and, given its room, the
-    bot's ``VERIFIED_CONNECTIONS_EVENT`` there, where either differs.
+    bot's ``VERIFIED_CONNECTION_EVENT`` there, where either differs.
     Called only when a ghost or its room is made, when its handle changes
     and from ]refresh, so ghosts that existed before the setting was
     turned on keep what they had until an admin refreshes them. Ghosts
@@ -168,15 +168,15 @@ async def apply_profile_connections(
         return
     # Keyed by the platform, so each bridge sharing a room vouches under its
     # own key; a key starting with "@" is reserved for that user.
-    content = {"user_id": ghost, "connections": connections}
+    content = {"user_id": ghost, **connections[0]}
     try:
-        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, PROTOCOL_ID, as_user_id=_bot(app))
+        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTION_EVENT, PROTOCOL_ID, as_user_id=_bot(app))
         if current != content:
             await synapse.send_state_event(
-                room_id, VERIFIED_CONNECTIONS_EVENT, content, state_key=PROTOCOL_ID, as_user_id=_bot(app)
+                room_id, VERIFIED_CONNECTION_EVENT, content, state_key=PROTOCOL_ID, as_user_id=_bot(app)
             )
     except SynapseError:
-        logger.info("Could not set %s in %s", VERIFIED_CONNECTIONS_EVENT, room_id, exc_info=True)
+        logger.info("Could not set %s in %s", VERIFIED_CONNECTION_EVENT, room_id, exc_info=True)
 
 
 async def _apply_banner(app: FastAPI, identity: RemoteIdentity, ghost: str, room_id: str, profile: dict) -> None:

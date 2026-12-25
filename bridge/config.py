@@ -134,7 +134,7 @@ class BridgeSection:
     set_msc4501_profile_room: bool = False
     # Set each ghost's MSC4462/MSC4607 profile connections (its Bluesky
     # handle and link, needs MSC4133) and have the bot vouch for them in
-    # its room with software.haven.verified_connections.
+    # its room with software.haven.verified_connection.
     msc4607_profile_connections: bool = False
     # Change a ghost's name and avatar together with one member event per
     # room (MSC4069). Needs the homeserver's support: in Synapse,
