@@ -46,6 +46,7 @@ Everything that happens without a command (posting, liking, replying, what shows
   - [`]disallow`](#disallow-mxidhomeserver-value)
   - [`]allowed`](#allowed)
   - [`]refresh`](#refresh-handleexamplecom)
+  - [`]unpublish`](#unpublish-post-link)
 - [Danger Zone](#danger-zone)
   - [`]link profile`](#link-profile)
   - [`]unlink profile`](#unlink-profile)
@@ -367,6 +368,18 @@ With `domain <domain>` (the bridge's `bridge.domain` or one of its `bridge.addit
 **Who can run it:** Server admins only (`bridge.admins`, or a Synapse server admin if `synapse.admin_token` is set), as in matrix-appservice-activitypub.
 
 **Notes:** Best-effort per piece: one part failing doesn't stop the rest. A ghost's Matrix ID is derived from the account's DID, not its handle, so it never changes when the handle does. Every Remote User Room is also brought into line with the settings each time the bridge starts.
+
+---
+
+### `]unpublish <post link>`
+
+**Syntax:** `]unpublish https://bsky.app/profile/<handle>/post/<id>` (an `at://` post URI works too).
+
+**What it does:** Makes Bluesky drop a post by an account on this server that is already gone from it but still shows in apps. The bridge writes an empty placeholder at the post's address and deletes it straight away, so relays get an ordinary delete. Apps already hold the post, so they shouldn't show the placeholder.
+
+**Who can run it:** Server admins only, as for `]refresh`.
+
+**Notes:** Only for a post that is already gone from this server. That happens when the post was deleted while nothing was listening on the firehose, such as by a script run with the bridge stopped: relays were then told only that the repository changed. A post still here is deleted by deleting its Matrix message, which removes it everywhere.
 
 ---
 

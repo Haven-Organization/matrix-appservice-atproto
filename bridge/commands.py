@@ -83,7 +83,7 @@ BLOCK_COLLECTION = "app.bsky.graph.block"
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "unfollow|following|follow|unblock|block|backfill|banner|create|import|refresh|republish|repost|status|set|help|"
-    "unlink|link|replace|delete|widget|chat|dm|allowed|allow|disallow|posters|id|sync"
+    "unpublish|unlink|link|replace|delete|widget|chat|dm|allowed|allow|disallow|posters|id|sync"
 )
 
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
@@ -370,6 +370,8 @@ async def _maybe_handle_command(request: Request, event: dict) -> bool:
         await handle_sync_profile(request, argument=" ".join(words[1:]), **context)
     elif keyword == "refresh":
         await _handle_refresh(request, argument=argument, **context)
+    elif keyword == "unpublish":
+        await _handle_unpublish(request, argument=argument, **context)
     elif keyword == "widget" and not lowered:
         await _handle_widget(request, **context)
     else:
@@ -567,6 +569,11 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                     f"{p}refresh [handle.example.com]",
                     "Re-read an account's handle, name, avatar and bio, and bring its room and ghost "
                     "into line with the current settings. With no argument, the account whose room this is.",
+                ),
+                (
+                    f"{p}unpublish <post link>",
+                    "Make Bluesky drop a post by an account on this server that is already gone from it but "
+                    "still shows in apps. A post still here is deleted by deleting its Matrix message.",
                 ),
             ],
         ),
@@ -1430,6 +1437,50 @@ async def _handle_chat(request: Request, *, sender: str, room_id: str, argument:
             "That room came out encrypted, which this homeserver forces on new private rooms. I can't read "
             "encrypted rooms, so messages there won't be sent. A server admin needs to change that setting.",
         )
+
+
+async def _handle_unpublish(request: Request, *, sender: str, room_id: str, argument: str) -> None:
+    """Make the network drop a post of an account on this server that is
+    already gone from its repository but still shows in apps: that happens
+    when the delete was written while nothing was subscribed to the
+    firehose (an ad hoc script with the service stopped), so relays only
+    got a ``#sync`` and the AppView never saw it. An empty placeholder is
+    written at the same record key and deleted again at once, so subscribed
+    relays get an ordinary delete. Server admins only."""
+    app = request.app
+    config = app.state.config
+    prefix = config.appservice.command_prefix
+    if not await is_admin(app, sender):
+        await notice(request, room_id, "Only a server admin can unpublish a post.")
+        return
+    reference = argument.split()[0] if argument.split() else ""
+    match = _POST_URL_RE.match(reference) or _AT_POST_URI_RE.match(reference)
+    if match is None or parse_account_reference(match.group(1)) is None:
+        await notice(request, room_id, f"Usage: {prefix}unpublish https://bsky.app/profile/<handle>/post/<id>")
+        return
+    try:
+        identity = await resolve_account(
+            app.state.http_client, match.group(1), plc_directory=config.atproto.plc_directory
+        )
+    except IdentityError as exc:
+        await notice(request, room_id, str(exc))
+        return
+    if not await _is_local(request, identity):
+        await notice(request, room_id, "That post isn't from an account on this server.")
+        return
+    rkey = match.group(2)
+    pds = app.state.pds
+    if await pds.get_record(identity.did, POST_COLLECTION, rkey) is not None:
+        await notice(request, room_id, "That post is still here: delete its Matrix message to delete it everywhere.")
+        return
+    placeholder = {"$type": POST_COLLECTION, "text": "", "createdAt": now_timestamp()}
+    try:
+        await pds.apply_writes(identity.did, [Write("create", POST_COLLECTION, rkey, placeholder)])
+        await pds.apply_writes(identity.did, [Write("delete", POST_COLLECTION, rkey)])
+    except PdsError as exc:
+        await notice(request, room_id, f"Couldn't unpublish that post: {exc}")
+        return
+    await notice(request, room_id, "Sent Bluesky a delete for that post. Apps should drop it within a few minutes.")
 
 
 async def _handle_refresh(request: Request, *, sender: str, room_id: str, argument: str) -> None:

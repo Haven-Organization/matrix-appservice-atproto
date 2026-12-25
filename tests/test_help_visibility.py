@@ -13,7 +13,7 @@ from tests.test_identities import ADMIN, ALICE, DAVE, run
 # Its fixture, used as it is.
 env = test_identities.env
 
-ADMIN_ONLY = ("]allow ", "]disallow ", "]allowed", "]refresh")
+ADMIN_ONLY = ("]allow ", "]disallow ", "]allowed", "]refresh", "]unpublish")
 EVERYDAY = ("]create profile", "]follow ", "]block ", "]widget", "]link profile", "]delete profile")
 
 
