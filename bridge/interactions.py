@@ -62,8 +62,14 @@ from bridge.post_counts import refresh_counts
 from bridge.posted_elsewhere import posted_elsewhere_owner
 from bridge.posters import posting_account
 from bridge.previews import build_preview_media_content, fetch_post_preview, quote_block, user_display
-from bridge.profile_posts import CARD_SOURCE_KEY, EVENT_CARD_KEY, publish_event_as_posts, reply_twin_published
-from bridge.repository import Account
+from bridge.profile_posts import (
+    CARD_SOURCE_KEY,
+    EVENT_CARD_KEY,
+    REPOST_VIA_KEY,
+    publish_event_as_posts,
+    reply_twin_published,
+)
+from bridge.repository import Account, RecordRow
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -85,14 +91,19 @@ def _bare_emoji(key: str) -> str:
     return stripped
 
 
-async def has_record_of(request: Request, account: Account, collection: str, subject_uri: str) -> bool:
-    """Whether ``account`` already has a like/repost of ``subject_uri``.
-    Both are stored inline, so their subject can be read back."""
+async def record_of(request: Request, account: Account, collection: str, subject_uri: str) -> RecordRow | None:
+    """``account``'s like/repost of ``subject_uri``, if it has one. Both
+    are stored inline, so their subject can be read back."""
     for row in await request.app.state.repository.list_records(account.did):
         if row.collection == collection:
             if ((json.loads(row.source).get("record") or {}).get("subject") or {}).get("uri") == subject_uri:
-                return True
-    return False
+                return row
+    return None
+
+
+async def has_record_of(request: Request, account: Account, collection: str, subject_uri: str) -> bool:
+    """Whether ``account`` already has a like/repost of ``subject_uri``."""
+    return await record_of(request, account, collection, subject_uri) is not None
 
 
 async def has_quoted(request: Request, account: Account, subject_uri: str) -> bool:
@@ -330,10 +341,43 @@ async def _repost_for_reaction(request: Request, account: Account, target: PostR
     if await has_quoted(request, account, target.uri):
         logger.info("%s already quoted %s; reaction %s not reposted", account.did, target.uri, event_id)
         return
+    existing = await record_of(request, account, REPOST_COLLECTION, target.uri)
+    if existing is not None:
+        await _card_for_sibling_repost(request, account, target, existing, event_id)
+        return
     try:
         await send_repost(request, account, target, source_event_id=event_id)
     except PdsError as exc:
         logger.warning("Reaction %s by %s failed: %s", event_id, account.did, exc.message)
+
+
+async def _card_for_sibling_repost(
+    request: Request, account: Account, target: PostRef, existing: RecordRow, reaction_id: str
+) -> None:
+    """A 🔁 that reached this bridge after a sibling bridge's card for the
+    same repost (Synapse delivers each bridge's events on its own), which
+    already made the native repost. The reaction still gets this bridge's
+    own card, as it would have had it come first, and undoing either
+    undoes the repost (``REPOST_VIA_KEY``). Nothing when the repost came
+    from this bridge's own 🔁 or command (it has its card) or from the
+    owner's own MSC4501 record (that record is the card)."""
+    app = request.app
+    config = app.state.config
+    repository = app.state.repository
+    source = existing.matrix_event_id
+    if not source or source == reaction_id or not account.profile_room_id:
+        return
+    if await repository.get_value(f"{EVENT_CARD_KEY}:{source}"):
+        return
+    try:
+        card = await app.state.synapse.get_event(account.profile_room_id, source, as_user_id=bot_mxid(config))
+    except SynapseError:
+        return
+    if not card or card.get("sender") not in config.appservice.other_bot_users:
+        return
+    await repository.set_value(f"{REPOST_VIA_KEY}:{reaction_id}", source)
+    await _post_card(request, account, target, source_event_id=reaction_id, caption=None)
+    logger.info("%s's 🔁 %s got a card for the repost card %s made", account.did, reaction_id, source)
 
 
 def _reply_target(content: dict) -> str | None:

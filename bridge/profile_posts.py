@@ -70,6 +70,9 @@ logger = logging.getLogger(__name__)
 # caused it, in both directions (see bridge.interactions.send_repost).
 EVENT_CARD_KEY = "event_card"
 CARD_SOURCE_KEY = "card_source"
+# A 🔁 whose repost a sibling bridge's card had already made (see
+# bridge.interactions._card_for_sibling_repost): the reaction, to that card.
+REPOST_VIA_KEY = "repost_via"
 
 
 def _aspect_ratio(width: Any, height: Any) -> dict[str, int] | None:
@@ -544,6 +547,12 @@ async def maybe_handle_redaction(request: Request, event: dict) -> bool:
             logger.info("Could not redact repost card %s", card_event, exc_info=True)
     rows = await repository.get_records_for_event(redacted_id)
     await repository.forget_media_for_event(redacted_id)
+    if not rows:
+        # A 🔁 whose repost came from a sibling bridge's card: undoing the
+        # reaction, or this bridge's card for it, undoes that repost too.
+        via = await repository.get_value(f"{REPOST_VIA_KEY}:{redacted_id}")
+        if via:
+            rows = [row for row in await repository.get_records_for_event(via) if row.collection == _REPOST_COLLECTION]
     if not rows:
         return False
     did = rows[0].did

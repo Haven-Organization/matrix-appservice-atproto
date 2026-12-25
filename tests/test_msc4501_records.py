@@ -577,3 +577,63 @@ def test_v4_card_of_a_quote_is_unchanged():
 def test_reaction_module_keeps_has_record_of():
     # bridge.repost_cards and the commands still dedup plain reposts by it.
     assert interactions.has_record_of is repost_cards.has_record_of
+
+
+# A 🔁 that arrives after a sibling bridge's card.
+
+
+NOSTR_BOT = "@nostr:example.org"
+
+
+def _with_sibling(rec):
+    config = rec.app.state.config
+    rec.app.state.config = dataclasses.replace(
+        config, appservice=dataclasses.replace(config.appservice, other_bot_users=(NOSTR_BOT,))
+    )
+
+
+def _card_key(rec, event_id):
+    from bridge.profile_posts import EVENT_CARD_KEY
+
+    return run(rec.repository.get_value(f"{EVENT_CARD_KEY}:{event_id}"))
+
+
+def test_a_late_reaction_after_a_siblings_card_still_gets_this_bridges_card(rec):
+    """Synapse may deliver a sibling's card for the owner's 🔁 before the
+    🔁 itself. The card makes the native repost; the 🔁 then still gets
+    this bridge's own card, and undoing it undoes the repost."""
+    _with_sibling(rec)
+    target = rec.bluesky_post("s1")
+    rel = {**relation(REPOST, BOB_ROOM, target["event_id"]), "content_inline": True}
+    card = rec.send("m.room.message", NOSTR_BOT, rec.profile, {
+        "msgtype": "m.text", "body": f"https://matrix.to/#/{BOB_ROOM}/{target['event_id']}", SB: ORIGINAL_TEXT,
+        REL: rel, "com.beeper.per_message_profile": {"id": ALICE, "displayname": "Alice"},
+    })
+    [row] = rec.all_rows(REPOST_COLLECTION)
+    assert row.matrix_event_id == card and not _card_key(rec, card)
+    reaction = rec.send("m.reaction", ALICE, BOB_ROOM,
+                        {"m.relates_to": {"rel_type": "m.annotation", "event_id": target["event_id"], "key": "🔁"}})
+    assert len(rec.all_rows(REPOST_COLLECTION)) == 1
+    assert _card_key(rec, reaction)
+    redacted = []
+
+    async def redact_event(room_id, event_id, *, as_user_id, reason=None):
+        redacted.append(event_id)
+
+    rec.synapse.redact_event = redact_event
+    rec.send("m.room.redaction", ALICE, BOB_ROOM, {"redacts": reaction}, redacts=reaction)
+    assert redacted == [_card_key(rec, reaction).partition("|")[2]]
+    assert rec.all_rows(REPOST_COLLECTION) == []
+
+
+def test_a_reaction_after_the_owners_own_record_gets_no_card(rec):
+    """The owner's MSC4501 repost record is the card: the 🔁 sent with it
+    adds none."""
+    _with_sibling(rec)
+    target = rec.bluesky_post("s2")
+    rel = {**relation(REPOST, BOB_ROOM, target["event_id"]), "content_inline": True}
+    rec.send("m.room.message", ALICE, rec.profile, {"msgtype": "m.text", "body": ORIGINAL_TEXT, SB: ORIGINAL_TEXT, REL: rel})
+    reaction = rec.send("m.reaction", ALICE, BOB_ROOM,
+                        {"m.relates_to": {"rel_type": "m.annotation", "event_id": target["event_id"], "key": "🔁"}})
+    assert len(rec.all_rows(REPOST_COLLECTION)) == 1
+    assert not _card_key(rec, reaction)
