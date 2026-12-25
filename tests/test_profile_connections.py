@@ -16,6 +16,7 @@ from bridge.config import load_config
 from bridge.msc4501 import CONNECTIONS_FIELD, EXTERNAL_HANDLE_FIELD, VERIFIED_CONNECTIONS_EVENT, profile_connections
 from bridge.remote_accounts import apply_profile_connections, sync_remote_settings
 from bridge.repository import RemoteAccount
+from bridge.synapse_client import SynapseError
 
 BASE_YAML = """
 bridge:
@@ -65,6 +66,9 @@ class FakeSynapse:
         return self.state.get((room_id, event_type, state_key))
 
     async def send_state_event(self, room_id, event_type, content, *, as_user_id, state_key=""):
+        if state_key.startswith("@") and state_key != as_user_id:
+            # The spec's auth rule: a key starting with "@" is that user's own.
+            raise SynapseError(403, "M_FORBIDDEN", "You are not allowed to set others state")
         self.sent.append((room_id, event_type, state_key, content, as_user_id))
         self.state[(room_id, event_type, state_key)] = content
 
@@ -127,7 +131,7 @@ def test_on_sets_field_and_bot_state_then_skips_when_equal(tmp_path) -> None:
     connections = profile_connections(config, handle="alice.example.org", did="did:plc:abc")
     assert synapse.set_fields == [(GHOST, CONNECTIONS_FIELD, connections)]
     bot = f"@{config.appservice.bot_localpart}:example.org"
-    assert synapse.sent == [(ROOM, VERIFIED_CONNECTIONS_EVENT, GHOST, {"connections": connections}, bot)]
+    assert synapse.sent == [(ROOM, VERIFIED_CONNECTIONS_EVENT, "atproto", {"user_id": GHOST, "connections": connections}, bot)]
     run()
     assert len(synapse.set_fields) == 1 and len(synapse.sent) == 1
 
@@ -203,4 +207,4 @@ def test_a_profile_refresh_with_the_same_handle_leaves_connections_alone(tmp_pat
 def test_a_handle_change_updates_connections_and_the_bot_state(tmp_path, monkeypatch) -> None:
     synapse = _refresh(tmp_path, monkeypatch, old_handle="alice.example.org", new_handle="alice.example.com")
     assert synapse.profile[CONNECTIONS_FIELD][0]["org.matrix.msc4607.value"] == "@alice.example.com"
-    assert [(room, event, key) for room, event, key, _, _ in synapse.sent] == [(ROOM, VERIFIED_CONNECTIONS_EVENT, GHOST)]
+    assert [(room, event, key) for room, event, key, _, _ in synapse.sent] == [(ROOM, VERIFIED_CONNECTIONS_EVENT, "atproto")]

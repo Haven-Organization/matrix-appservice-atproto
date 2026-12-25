@@ -29,7 +29,7 @@ from bridge.backstage_space import (
     join_ghost_to_backstage_space,
     maybe_fast_join_ghost,
 )
-from bridge.bridge_info import send_bridge_info
+from bridge.bridge_info import PROTOCOL_ID, send_bridge_info
 from bridge.ghost_ids import did_for_ghost, ghost_user_id
 from bridge.matrix_records import POST_COLLECTION, PROFILE_COLLECTION, PROFILE_RKEY
 from bridge.msc4501 import (
@@ -166,12 +166,14 @@ async def apply_profile_connections(
             logger.info("Could not set %s for %s", CONNECTIONS_FIELD, ghost, exc_info=True)
     if room_id is None:
         return
-    content = {"connections": connections}
+    # Keyed by the platform, so each bridge sharing a room vouches under its
+    # own key; a key starting with "@" is reserved for that user.
+    content = {"user_id": ghost, "connections": connections}
     try:
-        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, ghost, as_user_id=_bot(app))
+        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, PROTOCOL_ID, as_user_id=_bot(app))
         if current != content:
             await synapse.send_state_event(
-                room_id, VERIFIED_CONNECTIONS_EVENT, content, state_key=ghost, as_user_id=_bot(app)
+                room_id, VERIFIED_CONNECTIONS_EVENT, content, state_key=PROTOCOL_ID, as_user_id=_bot(app)
             )
     except SynapseError:
         logger.info("Could not set %s in %s", VERIFIED_CONNECTIONS_EVENT, room_id, exc_info=True)
